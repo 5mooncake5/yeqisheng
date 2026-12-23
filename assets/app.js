@@ -1,0 +1,3489 @@
+/* 叶麒圣 · 演出档案
+ * 零依赖模块化渲染引擎：页面由 data/layout.js 的模块列表决定。
+ * 数据：window.SHOWS_DATA / PRODUCTIONS_DATA / SITE_DATA / GEO_DATA
+ */
+(function () {
+  'use strict';
+
+  /* ================= 基础工具 ================= */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function pad2(v) { return String(v).length < 2 ? '0' + v : String(v); }
+
+  /* ================= 图片基础路径 =================
+   * 所有图片地址都经过 imgUrl()：IMG_BASE + 相对路径。
+   * 数据文件里只存相对路径（如 "works/w16/poster.jpg"），
+   * 迁移到对象存储 / CDN 时只改 data/config.js 里的 IMG_BASE 一行。
+   * 绝对地址（https://、//host、data:、blob:）原样返回，便于挂外部原图。
+   */
+  var IMG_BASE = window.IMG_BASE || 'assets/img/';
+  function imgUrl(p, opt) {
+    var s = p == null ? '' : String(p).trim();
+    if (!s) return '';
+    if (/^(?:[a-z]+:)?\/\//i.test(s)) return s;
+    if (/^data:|^blob:/i.test(s)) return s;
+    if (s.charAt(0) === '/') return s;
+    var u = IMG_BASE + s;
+    /* 缩略图：图片名后加 .t（still-01.webp → still-01.t.webp），仅用于相对路径 */
+    if (opt && opt.thumb) u = u.replace(/\.(jpe?g|png|webp)$/i, '.t.$1');
+    return u;
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function debounce(fn, ms) {
+    var t = null;
+    return function () {
+      var args = arguments, self = this;
+      clearTimeout(t);
+      t = setTimeout(function () { fn.apply(self, args); }, ms);
+    };
+  }
+  function toDate(dstr) { return new Date(String(dstr) + 'T00:00:00'); }
+  var WEEK = '日一二三四五六';
+  function weekdayOf(dstr) {
+    var d = toDate(dstr);
+    return isNaN(d) ? '' : '星期' + WEEK.charAt(d.getDay());
+  }
+  function todayStr() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function diffDays(a, b) {
+    return Math.round((toDate(b) - toDate(a)) / 86400000);
+  }
+  function fmtDate(dstr, sep) {
+    if (!dstr) return '—';
+    var p = String(dstr).split('-');
+    if (p.length < 3) return dstr;
+    return p[0] + (sep || '.') + p[1] + (sep || '.') + p[2];
+  }
+  function mdOf(dstr) { return String(dstr).slice(5).replace('-', '.'); }
+  /* 星期：全称 星期一 … 星期日 */
+  function weekShort(dstr) { return weekdayOf(dstr); }
+  /* 调休标记：工作日放假（假）、周末补班（班） */
+  function dayMark(dstr) {
+    var f = dayFlag(dstr);
+    return f === 'holiday' ? '（假）' : f === 'workday' ? '（班）' : '';
+  }
+  function weekdayTagged(dstr) { return weekdayOf(dstr) + dayMark(dstr); }
+  /* 去重成集合（返回对象，键为值） */
+  function distinct(list) {
+    var o = {};
+    list.forEach(function (v) { if (v) o[v] = 1; });
+    return o;
+  }
+  /* 轮次划分：相邻两场间隔超过 30 天视为新一轮（入参需按日期升序） */
+  function splitRounds(list) {
+    var out = [], cur = [];
+    list.forEach(function (s) {
+      if (cur.length && diffDays(cur[cur.length - 1].date, s.date) > 30) {
+        out.push(cur); cur = [];
+      }
+      cur.push(s);
+    });
+    if (cur.length) out.push(cur);
+    return out;
+  }
+  /* 轮次名：saoju 名称通常自带城市（上海首轮 / 2023北京站），否则补城市前缀 */
+  function roundLabel(city, name) {
+    if (!name) return city;
+    if (/^\d{4}/.test(name)) return name;
+    return name.indexOf(city) >= 0 ? name : city + ' · ' + name;
+  }
+  /* 轮次名 HTML：以年份开头的名称在年份后换行（2025全国巡演 → 2025 / 全国巡演） */
+  function roundNameHTML(city, name) {
+    var label = roundLabel(city, name);
+    var m = label.match(/^(\d{4})([\s\S]+)$/);
+    if (m) {
+      var rest = m[2].replace(/^[\s·・•\-—]+/, '');
+      if (rest) return esc(m[1]) + '<br>' + esc(rest);
+    }
+    return esc(label);
+  }
+  /* 人工修正轮次：saoju 把同一巡演里同城的多次驻演合并成一轮时，这里拆开或改名 */
+  var ROUND_FIX = {
+    'w25|上海': [
+      { from: '2024-12-24', to: '2025-01-12', name: '上海首轮' },
+      { from: '2025-12-23', to: '2026-01-04', name: '上海二轮' }
+    ]
+  };
+  function applyRoundFix(workId, city, groups) {
+    var fix = ROUND_FIX[workId + '|' + city];
+    if (!fix) return groups;
+    var out = [];
+    groups.forEach(function (g) {
+      var pool = g.list.slice();
+      fix.forEach(function (f) {
+        var hit = pool.filter(function (s) {
+          return s.date >= f.from && (!f.to || s.date <= f.to);
+        });
+        if (!hit.length) return;
+        pool = pool.filter(function (s) { return hit.indexOf(s) < 0; });
+        out.push({ name: f.name, list: hit });
+      });
+      if (pool.length) out.push({ name: g.name, list: pool });
+    });
+    return out;
+  }
+  /* 城市与剧场表：日期区间两端各占一行，保证每行都是一个完整日期 */
+  function rangeLinesHTML(list) {
+    if (!list.length) return '—';
+    var a = list[0].date, b = list[list.length - 1].date;
+    if (a === b) return esc(fmtDate(a));
+    return esc(fmtDate(a)) + '<br>' + esc(fmtDate(b));
+  }
+  /* 城市与剧场表：多个剧场分行；名称放不下时从「——」前换行 */
+  function venueLinesHTML(list) {
+    var names = Object.keys(distinct(list.map(function (s) { return s.venue || '待补'; })));
+    return names.map(function (n) {
+      var seg = String(n).split('——');
+      if (seg.length < 2) return '<span class="vt">' + esc(n) + '</span>';
+      return '<span class="vt">' + esc(seg[0]) + '<wbr><span class="vh">——' +
+        esc(seg.slice(1).join('——')) + '</span></span>';
+    }).join('');
+  }
+  /* 把某城市的场次归入 saoju 轮次：同城 + 日期落在该轮该站档期内 */
+  function assignRounds(list, tours) {
+    var groups = [], used = {};
+    var rest = [];
+    list.forEach(function (s) {
+      var hit = null;
+      tours.forEach(function (t) {
+        if (hit) return;
+        t.items.forEach(function (it) {
+          if (hit || it.city !== s.city) return;
+          if (it.begin && s.date < it.begin) return;
+          if (it.end && s.date > it.end) return;
+          hit = t;
+        });
+      });
+      /* 城市名不一致（如温岭 vs 台州）时，退而按日期落在哪一站判定 */
+      if (!hit) {
+        tours.forEach(function (t) {
+          if (hit) return;
+          t.items.forEach(function (it) {
+            if (hit) return;
+            if (it.begin && s.date < it.begin) return;
+            if (it.end && s.date > it.end) return;
+            hit = t;
+          });
+        });
+      }
+      if (!hit) { rest.push(s); return; }
+      if (!used[hit.name]) {
+        used[hit.name] = { name: hit.name, list: [] };
+        groups.push(used[hit.name]);
+      }
+      used[hit.name].list.push(s);
+    });
+    /* 未落入任何轮次的场次：并入日期最近的轮次，避免出现无名的散场 */
+    rest.forEach(function (s) {
+      if (!groups.length) return;
+      var best = groups[0];
+      groups.forEach(function (g) {
+        if (Math.abs(diffDays(g.list[0].date, s.date)) < Math.abs(diffDays(best.list[0].date, s.date))) best = g;
+      });
+      best.list.push(s);
+    });
+    return { groups: groups, rest: groups.length ? [] : rest };
+  }
+  /* 日期范围：同年省略后一个年份 */
+  function rangeText(list) {
+    if (!list.length) return '—';
+    var a = list[0].date, b = list[list.length - 1].date;
+    if (a === b) return fmtDate(a);
+    if (a.slice(0, 4) === b.slice(0, 4)) return fmtDate(a) + '–' + mdOf(b);
+    return fmtDate(a) + '–' + fmtDate(b);
+  }
+  /* 未演场次：直接显示倒计时（不再单独标「待演出」） */
+  function futureTagHTML(s) {
+    if (!s.date || s.date <= TODAY) return '';
+    var n = diffDays(TODAY, s.date);
+    return tagHTML(n > 0 ? n + ' 天后' : '今天', 'gray');
+  }
+
+  var TYPE_LABEL = {
+    musical: '音乐剧', concert: '音乐会', play: '话剧',
+    reading: '读本会', variety: '综艺', event: '活动', other: '其他'
+  };
+  var STATUS_LABEL = { cancel: '已取消', postpone: '已延期', change: '场次变更', cast: '卡司变更' };
+  var PLACEHOLDER = /^(待补|待定|暂无|不详|未知|空|无|—|-|\/)$/;
+
+  /* ================= 数据 ================= */
+  var DATA = window.SHOWS_DATA || { meta: {}, shows: [] };
+  var META = DATA.meta || {};
+  var SHOWS = (DATA.shows || []).slice().sort(function (a, b) {
+    var ka = (a.date || '') + ' ' + (a.time || '');
+    var kb = (b.date || '') + ' ' + (b.time || '');
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+  var BY_ID = {};
+  SHOWS.forEach(function (s) { BY_ID[s.id] = s; });
+
+  function isActualShow(s) { return s.status !== 'cancel' && s.status !== 'postpone'; }
+  /* 本人未上台的场次：取消 / 延期，或卡司变更但备注写明因伤（病）未参演 */
+  function noShow(s) {
+    if (s.status === 'cancel' || s.status === 'postpone') return true;
+    return /未参演|未演|缺席|未出席|未登台/.test(s.change_note || '');
+  }
+  function isStage(s) { return s.stage !== false; }
+
+  var TODAY = todayStr();
+
+  var PRODUCTIONS = ((window.PRODUCTIONS_DATA || {}).works || []);
+  /* 轮次：来源 y.saoju.net 音乐剧数据库（作品页「过往演出」），无数据时回退自动划分 */
+  var ROUNDS = (window.ROUNDS_DATA || {}).works || {};
+  var SITE = window.SITE_DATA || {};
+  var GEO = window.GEO_DATA || { paths: [], cities: {} };
+
+  /* 年终总结：每年一组长图，靠年份区分；图片在 assets/img/annual/ */
+  var ANNUAL_TITLE = '年终总结';
+  var ANNUAL_EDITIONS = [
+    {
+      year: '2026',
+      cover: 'annual/cover.webp',
+      thumb: 'annual/cover-thumb.webp',
+      pages: ['annual/p1.webp', 'annual/p2.webp', 'annual/p3.webp']
+    }
+  ];
+  function annualEdition(year) {
+    var list = ANNUAL_EDITIONS;
+    if (!list.length) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].year === year) return list[i];
+    }
+    return list[0];
+  }
+
+  var WORK_BY_ID = {};
+  var WORK_BY_TITLE = {};
+  PRODUCTIONS.forEach(function (w) {
+    WORK_BY_ID[w.id] = w;
+    WORK_BY_TITLE[w.title] = w;
+  });
+
+  /* 兼容旧版转换器产出的 shows.js：缺字段时按标题 / 类型补齐 */
+  SHOWS.forEach(function (s) {
+    if (s.stage === undefined) {
+      s.stage = s.category ? (s.category === '舞台演艺' || s.category === '音乐现场')
+        : ['musical', 'play', 'concert', 'reading'].indexOf(s.type) >= 0;
+    }
+    if (!s.production) {
+      var w = WORK_BY_TITLE[s.title];
+      if (w) s.production = w.id;
+    }
+    if (!s.cast) s.cast = [];
+  });
+
+  var ACTUAL = SHOWS.filter(isActualShow);
+  var ACTUAL_STAGE = ACTUAL.filter(isStage);
+  /* 已演出：日期不晚于今天（首页城市 / 起始年仍只按已演出计） */
+  var PERFORMED = ACTUAL_STAGE.filter(function (s) { return s.date <= TODAY; });
+  /* 报告口径：已公布排期也算，含今天之后才演的场次 */
+  var REPORT_STAGE = ACTUAL_STAGE.filter(function (s) { return s.type === 'musical' || s.type === 'play'; });
+  /* 音乐剧：以类型目录「舞台演艺-音乐剧」为准，音乐剧作品里的音乐会版不计入 */
+  var MUSICAL = REPORT_STAGE.filter(function (s) { return s.type === 'musical'; });
+  /* 话剧：总报告的「演出剧目」含话剧 */
+  var PLAYS = REPORT_STAGE.filter(function (s) { return s.type === 'play'; });
+  var REPORT = MUSICAL.concat(PLAYS).sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+
+  /* 媒体 / 活动：专访、采访、综艺、刊物、宣发、商务等，只做展示，不进演出统计 */
+  var MEDIA_CATS = { '媒体宣传': 1, '线下宣发': 1, '文娱盛典': 1, '图文刊物': 1, '品牌商务': 1 };
+  var MEDIA = ACTUAL.filter(function (s) { return MEDIA_CATS[s.category] === 1; })
+    .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+  /* 热力图口径：所有有记录的工作（演出 + 媒体 + 活动 + 发行 …），只去掉取消 / 延期 */
+  var ALL_WORK = ACTUAL;
+
+  /* 作品统计：count 只算已演场次；城市 / 场馆 / 年份含已公布待演场次，future 单列 */
+  var PST = {};
+  PRODUCTIONS.forEach(function (w) {
+    PST[w.id] = { count: 0, future: 0, first: '', last: '', cities: {}, venues: {}, years: {}, allYears: {} };
+  });
+  ACTUAL_STAGE.forEach(function (s) {
+    var p = s.production && PST[s.production];
+    if (!p) return;
+    if (!p.first || s.date < p.first) p.first = s.date;
+    if (!p.last || s.date > p.last) p.last = s.date;
+    p.allYears[s.date.slice(0, 4)] = 1;
+    if (s.city) p.cities[s.city] = 1;
+    if (s.venue) p.venues[s.venue] = 1;
+    p.years[s.date.slice(0, 4)] = 1;
+    if (s.date > TODAY) { p.future++; return; }
+    p.count++;
+  });
+
+  /* 每部作品记录里最早的实际演出日 */
+  var WORK_START = {};
+  ACTUAL_STAGE.forEach(function (s) {
+    if (!s.production) return;
+    if (!WORK_START[s.production] || s.date < WORK_START[s.production]) WORK_START[s.production] = s.date;
+  });
+
+  function worksByType(label) {
+    return PRODUCTIONS.filter(function (w) {
+      return w.kind === 'stage' && w.typeLabel === label;
+    }).length;
+  }
+
+  /* ================= 音乐作品清单 ================= */
+  /* 演出记录里的音乐发行（OST / EP / 专辑 / MV）+ site.js 的人工补充，按标题去重 */
+  function musicRows() {
+    var out = [], seen = [];
+    var GROUP = { '专辑': '专辑 / EP', 'EP': '单曲 / OST', 'OST': '单曲 / OST', 'MV': 'MV' };
+    /* 同一条目在不同来源写法不同（《星与光》/ 电视剧《以爱为营》插曲《星与光》），
+       标题互相包含即视为重复，保留先入的更完整写法 */
+    function dup(key) {
+      return seen.some(function (k) {
+        return k.indexOf(key) >= 0 || key.indexOf(k) >= 0;
+      });
+    }
+    SHOWS.forEach(function (s) {
+      var g = GROUP[s.type_raw];
+      if (!g) return;
+      var key = String(s.title || '').replace(/[\s《》「」]/g, '');
+      if (!key || dup(key)) return;
+      seen.push(key);
+      var songs = (s.songs || []).filter(Boolean);
+      out.push({
+        date: s.date, title: s.title, group: g, kind: s.type_raw,
+        tag: s.type_raw === 'OST' ? 'OST' : '',
+        note: [songs.length ? '《' + songs.join('》《') + '》' : '', s.venue].filter(Boolean).join(' · ')
+      });
+    });
+    var m = SITE.media || {};
+    [['album', '专辑 / EP'], ['single', '单曲 / OST'], ['lyric', '单曲 / OST'], ['mv', 'MV']]
+      .forEach(function (pair) {
+        (m[pair[0]] || []).forEach(function (x) {
+          var key = String(x.title || '').replace(/[\s《》「」]/g, '');
+          if (!key || dup(key)) return;
+          seen.push(key);
+          out.push({
+            date: x.date || '', title: x.title, group: pair[1], kind: x.tag || '',
+            tag: x.tag || '', note: [x.role, x.note].filter(Boolean).join(' · ')
+          });
+        });
+      });
+    out.sort(function (a, b) { return (b.date || '') < (a.date || '') ? -1 : 1; });
+    return out;
+  }
+
+  /* ================= 配置 ================= */
+  var STORAGE_KEY = 'yqs_layout_v1';
+  var DEFAULTS = window.PAGE_CONFIG || {
+    version: 3,
+    site: { title: '叶麒圣', subtitle: '', footer: '', accent: '#7d8b7a' },
+    pages: [{ id: 'home', label: '首页', modules: [{ type: 'hero' }] }]
+  };
+
+  function loadConfig() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var c = JSON.parse(raw);
+        if (c && c.version >= 3 && c.pages && c.pages.length) return c;
+      }
+    } catch (e) { /* file:// 下可能不可用 */ }
+    return clone(DEFAULTS);
+  }
+
+  var config = loadConfig();
+
+  /* ================= 状态 ================= */
+  var state = {
+    page: (config.pages[0] || {}).id || 'home',
+    q: '', fromY: '', fromM: '', toY: '', toM: '', cities: [], types: [], scope: '',
+    calYear: 0, calMonth: 1, calDay: '', calPop: false,
+    limit: 60,
+    workId: '', showId: '', workFilter: 'all', workJump: '', rangeY: '', rangeM: '', rangeY2: '', rangeM2: '',
+    reportTab: 'annual', reportYear: '',
+    calMode: 'month', dirWork: ''
+  };
+
+  /* 报告卡片跳转总览时携带的口径（舞台 / 舞台演艺 / 音乐现场） */
+  var SCOPE_LABEL = { stage: '舞台演艺 + 音乐现场', theatre: '舞台演艺', live: '音乐现场' };
+  function scopeMatch(s, scope) {
+    if (s.status === 'cancel' || s.status === 'postpone') return false;
+    var cat = s.category;
+    if (scope === 'stage') {
+      return (cat === '舞台演艺' || cat === '音乐现场') && s.type_raw !== '彩蛋' && s.type_raw !== '声音出演';
+    }
+    if (scope === 'theatre') return cat === '舞台演艺';
+    if (scope === 'live') return cat === '音乐现场' && s.type_raw !== '彩蛋' && s.type_raw !== '声音出演';
+    return true;
+  }
+
+  /* 年月筛选已选状态统一显示为 yyyy-mm（总报告、总览、剧场、城市一致） */
+  function ymText(y, m, defM, emptyText) {
+    return y ? y + '-' + (m || defM) : (emptyText || '全部年份');
+  }
+
+  /* 总览 / 剧场 / 城市共用的开始—结束年月范围（与总报告一致） */
+  function clearDateRange() {
+    state.fromY = ''; state.fromM = ''; state.toY = ''; state.toM = '';
+  }
+  function inSelectedRange(s) {
+    var from = state.fromY ? state.fromY + '-' + (state.fromM || '01') : '';
+    var to = state.toY ? state.toY + '-' + (state.toM || '12') : '';
+    if (!from && !to) return true;
+    var d = String(s.date || '');
+    var key = d.length >= 7 ? d.slice(0, 7) : d.slice(0, 4) + '-01';
+    if (from && key < from) return false;
+    if (to && key > to) return false;
+    return true;
+  }
+
+  /* ================= 数据查询 ================= */
+  function filtered() {
+    var q = state.q.trim().toLowerCase();
+    return SHOWS.filter(function (s) {
+      if (!inSelectedRange(s)) return false;
+      if (state.cities.length && state.cities.indexOf(s.city) < 0) return false;
+      if (state.types.length && state.types.indexOf(s.type_raw) < 0) return false;
+      if (state.scope && !scopeMatch(s, state.scope)) return false;
+      if (q) {
+        var work = s.production && WORK_BY_ID[s.production];
+        var castText = isStage(s) ? (s.cast || []).join(' ') : '';
+        var hay = [s.title, s.venue, s.role, s.tour, s.city, s.change_note, s.special,
+          castText, work ? work.title : '']
+          .filter(Boolean).join(' ').toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  function filteredStage() { return filtered().filter(isStage); }
+
+  function tally(list, keyFn) {
+    var map = {};
+    list.forEach(function (s) {
+      var k = keyFn(s);
+      if (!k || PLACEHOLDER.test(String(k).trim())) return;
+      map[k] = (map[k] || 0) + 1;
+    });
+    return Object.keys(map).map(function (k) { return { k: k, v: map[k] }; })
+      .sort(function (a, b) { return b.v - a.v; });
+  }
+
+  function groupByYear(list) {
+    var out = {};
+    list.forEach(function (s) {
+      var y = String(s.date).slice(0, 4);
+      (out[y] || (out[y] = [])).push(s);
+    });
+    return out;
+  }
+
+  /* 角色：人间失格按场次标注拆分；弗兰肯斯坦「维克多&雅克」不拆 */
+  function roleDisplay(s) {
+    if (!s.role) return '';
+    if (s.title === '弗兰肯斯坦') return '维克多 & 雅克';
+    return s.role.replace(/、/g, ' / ');
+  }
+  function roleTokens(s) {
+    if (!s.role) return [];
+    if (s.title === '弗兰肯斯坦') return ['维克多&雅克'];
+    return s.role.split('、').map(function (r) { return r.trim(); }).filter(Boolean);
+  }
+
+  function specialTags(s) {
+    if (!s.special) return [];
+    return s.special.split(/[、,，]/).map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  function specialClass(t) {
+    if (/首演|预演|试演|首场/.test(t)) return 'red';
+    if (/末场|末演/.test(t)) return 'ink';
+    if (/签售|生日|特返|加场|加演|百场|场$/.test(t)) return 'gold';
+    return 'gray';
+  }
+
+  function shortTitle(t) {
+    var s = String(t || '');
+    var m = s.match(/《([^》]+)》/);
+    if (m) s = m[1];
+    return s.replace(/^音乐剧/, '').replace(/^《|》$/g, '');
+  }
+
+  /* 记录标题：音乐剧 / 话剧用「相关剧目」（作品名），其余类型用详细「剧目」列 */
+  function recTitle(s) {
+    var work = s.production && WORK_BY_ID[s.production];
+    /* 音乐剧沿用作品短名；其余（含话剧、音乐会、专访、刊物等）一律用 Excel【剧目】原文 */
+    if (s.type === 'musical') return (work && work.title) || s.title || '';
+    return s.full || s.title || (work ? work.title : '');
+  }
+
+  /* ================= 通用片段 ================= */
+  function tagHTML(text, cls) {
+    return '<i class="tag ' + (cls || 'gray') + '">' + esc(text) + '</i>';
+  }
+  function statusTag(s) {
+    if (!STATUS_LABEL[s.status]) return '';
+    if (s.status === 'cancel' || s.status === 'postpone') return tagHTML(STATUS_LABEL[s.status], 'warn');
+    /* 官方口径统一叫「卡司变更」，无论是否本人未上台（划线已足够区分） */
+    return tagHTML(STATUS_LABEL[s.status], s.status === 'cast' && noShow(s) ? 'warn' : 'gray');
+  }
+  var TYPE_CLASS = {
+    '舞台演艺': 't-stage', '音乐现场': 't-live', '文娱盛典': 't-gala',
+    '媒体宣传': 't-media', '线下宣发': 't-promo', '品牌商务': 't-brand',
+    '图文刊物': 't-print', '音乐发行': 't-audio'
+  };
+  /* 分类目录（大类 → 类型），来自原数据表「类型目录」sheet；顺序固定 */
+  var CAT_ORDER = ['舞台演艺', '音乐现场', '音乐发行', '媒体宣传', '线下宣发', '文娱盛典', '图文刊物', '品牌商务'];
+  /* 日历色块 / 圆点按大类着色；取消 / 延期统一为 off */
+  var CAT_DOT = {
+    '舞台演艺': 'musical', '音乐现场': 'concert', '音乐发行': 'audio',
+    '媒体宣传': 'media', '线下宣发': 'promo', '文娱盛典': 'gala',
+    '图文刊物': 'print', '品牌商务': 'brand'
+  };
+  function typeText(s) {
+    return s.type_raw || TYPE_LABEL[s.type] || s.type || '';
+  }
+  function typeTag(s) {
+    var label = typeText(s);
+    if (!label) return '';
+    return tagHTML(label, TYPE_CLASS[s.category] || 'gray');
+  }
+  function workHref(s) {
+    if (s.production && WORK_BY_ID[s.production]) return '#/works/' + s.production;
+    return '#/overview?q=' + encodeURIComponent(s.title || '');
+  }
+  function recordHref(s) {
+    return '#/record/' + encodeURIComponent(s.id);
+  }
+  /* 筛选栏按钮文字：render 构建字符串与 bind 手动同步共用，避免两处不一致 */
+  function typeFilterLabel() {
+    if (state.types.length === 1) return state.types[0];
+    if (state.types.length > 1) return state.types.length + ' 个类型';
+    return '全部类型';
+  }
+  function cityFilterLabel() {
+    if (state.cities.length === 1) return state.cities[0];
+    if (state.cities.length > 1) return state.cities.length + ' 个城市';
+    return '全部城市';
+  }
+  /* 弹层按钮的下拉箭头（总览筛选 / 报告筛选共用） */
+  var POP_CARET = '<svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+  function kpiHTML(v, label) {
+    return '<div class="kpi"><b>' + esc(v) + '</b><span>' + esc(label) + '</span></div>';
+  }
+  function kpiLinkHTML(v, label, href) {
+    return '<a class="kpi is-link" href="' + esc(href) + '"><b>' + esc(v) + '</b><span>' + esc(label) + '</span></a>';
+  }
+  function barPanel(title, rows, limit, unit, note, scroll) {
+    var top = rows.slice(0, limit || 12);
+    if (!top.length) return '';
+    var max = Math.max.apply(null, top.map(function (r) { return r.v; }).concat([1]));
+    return '<div class="panel' + (scroll ? ' panel-scroll' : '') + '"><h2>' + esc(title) +
+      (scroll ? '<span class="count">共 ' + rows.length + ' 部</span>' : '') + '</h2>' +
+      (scroll ? '<p class="panel-note panel-note-top">列表可上下滑动查看全部</p>' : '') +
+      '<div class="bar-list">' + top.map(function (r) {
+        return '<div class="bar-row">' +
+          '<div class="bar-label" title="' + esc(r.k) + '">' + esc(r.k) + '</div>' +
+          '<div class="bar-track"><div class="bar-fill" style="width:' +
+            Math.max(2, Math.round(r.v / max * 100)) + '%"></div></div>' +
+          '<div class="bar-val">' + r.v + (unit || '') + '</div>' +
+        '</div>';
+      }).join('') + '</div>' +
+      (note ? '<p class="panel-note">' + esc(note) + '</p>' : '') + '</div>';
+  }
+
+  function downloadBlob(text, filename, type) {
+    var blob = new Blob([text], { type: type || 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500);
+  }
+
+  function icsFor(s) {
+    var work = s.production && WORK_BY_ID[s.production];
+    var title = recTitle(s);
+    var start = s.date.replace(/-/g, '');
+    var hm = (s.time || '19:30').replace(':', '');
+    var dtStart = start + 'T' + hm + '00';
+    var endH = parseInt(hm.slice(0, 2), 10) + 2;
+    var dtEnd = start + 'T' + pad2(endH) + hm.slice(2) + '00';
+    var desc = [];
+    if (s.role) desc.push('饰 ' + roleDisplay(s));
+    if (s.special) desc.push(s.special);
+    if (s.status && STATUS_LABEL[s.status]) desc.push(STATUS_LABEL[s.status]);
+    if (s.cast && s.cast.length) desc.push('同场：' + s.cast.join('、'));
+    if (s.change_note) desc.push('备注：' + s.change_note);
+    desc.push('数据来源：叶麒圣演出档案');
+    function ics(s2) {
+      return String(s2).replace(/\\/g, '\\\\').replace(/;/g, '\\;')
+        .replace(/,/g, '\\,').replace(/\n/g, '\\n');
+    }
+    var stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+    return [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//YQS Archive//CN', 'CALSCALE:GREGORIAN',
+      'BEGIN:VEVENT',
+      'UID:' + s.id + '@yqs-archive',
+      'DTSTAMP:' + stamp,
+      'DTSTART:' + dtStart,
+      'DTEND:' + dtEnd,
+      'SUMMARY:' + ics(((work && work.typeLabel) || TYPE_LABEL[s.type] || '演出') + '《' + title + '》'),
+      'LOCATION:' + ics([s.city, s.venue].filter(Boolean).join(' · ')),
+      'DESCRIPTION:' + ics(desc.join(' / ')),
+      'END:VEVENT', 'END:VCALENDAR'
+    ].join('\r\n');
+  }
+
+  /* ================= 模块 ================= */
+  /* 社交平台：各平台账号头像 + @ID + 平台名，首页照片下方横排一行 */
+  function socialHTML() {
+    var list = SITE.social || [];
+    if (!list.length) return '';
+    return '<div class="soc-row">' + list.map(function (x) {
+      var handle = (x.at === false ? '' : '@') + x.name;
+      return '<a class="soc" href="' + esc(x.url) + '" target="_blank" rel="noopener" title="' +
+          esc(x.label + ' · ' + handle + (x.note ? ' · ' + x.note : '')) + '">' +
+        '<span class="soc-av">' + (x.avatar
+          ? '<img src="' + esc(imgUrl(x.avatar)) + '" alt="' + esc(x.label + ' 账号头像') + '" loading="lazy">'
+          : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.6" r="3.5"/>' +
+            '<path d="M5.2 20c.6-3.6 3.4-5.8 6.8-5.8s6.2 2.2 6.8 5.8"/></svg>') + '</span>' +
+        '<span class="soc-id">' + esc(handle) + '</span>' +
+        '<span class="soc-plat">' + esc(x.label) + '</span></a>';
+    }).join('') + '</div>';
+  }
+  function nextShowHTML() {
+    var up = ACTUAL.filter(function (s) { return s.date >= TODAY; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    if (!up.length) {
+      return '<div class="next-show is-empty"><p class="eyebrow">下一场</p>' +
+        '<h2>暂未公布新的排期</h2>' +
+        '<p>已有记录更新至 ' + esc(META.updated_at || '—') + '，新场次公布后会出现在这里。</p></div>';
+    }
+    var s = up[0];
+    var work = s.production && WORK_BY_ID[s.production];
+    var n = diffDays(TODAY, s.date);
+    return '' +
+      '<div class="next-show is-link" data-href="' + recordHref(s) + '" role="link" tabindex="0">' +
+        '<div class="ns-main">' +
+          '<p class="eyebrow">下一场</p>' +
+          '<h2 class="ns-title"><a href="' + recordHref(s) + '">' + esc(recTitle(s)) + '</a>' +
+            (s.role ? '<span class="ns-role">饰 ' + esc(roleDisplay(s)) + '</span>' : '') + '</h2>' +
+          '<p class="ns-meta">' + esc(fmtDate(s.date)) + ' ' + esc(weekdayTagged(s.date)) +
+            (s.time ? ' ' + timeHTML(s.time) : '') +
+            specialTags(s).map(function (t) {
+              return '<span class="ns-tag">' + esc(t) + '</span>';
+            }).join('') + '</p>' +
+          ([s.city, s.venue].filter(Boolean).length
+            ? '<p class="ns-place">' + esc([s.city, s.venue].filter(Boolean).join(' · ')) + '</p>' : '') +
+        '</div>' +
+        '<div class="ns-count"><b>' + (n === 0 ? '今' : n) + '</b><span>' + (n === 0 ? '天' : '天后') + '</span></div>' +
+      '</div>';
+  }
+
+  function bindNextShow(root) {
+    var card = root.querySelector('.next-show[data-href]');
+    if (!card) return;
+    function go() {
+      var href = card.getAttribute('data-href') || '';
+      if (href) location.hash = href.replace(/^#/, '');
+    }
+    card.addEventListener('click', function (e) {
+      if (e.target.closest('a')) return;
+      go();
+    });
+    card.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
+    });
+  }
+
+  function showDetailHTML(id) {
+    var s = BY_ID[id];
+    if (!s) {
+      return '<div class="panel"><p class="panel-note">未找到这条演出记录。</p>' +
+        '<a class="btn" href="#/overview">返回总览</a></div>';
+    }
+    var work = s.production && WORK_BY_ID[s.production];
+    var dayOnly = String(s.date || '').length === 10;
+    var dateText = fmtDate(s.date) + (dayOnly ? ' ' + weekdayOf(s.date) : '');
+    var precision = s.date_precision === 'month' ? '日期仅精确到月'
+      : s.date_precision === 'year' ? '日期仅精确到年' : '';
+    var isMedia = MEDIA_CATS[s.category] === 1;
+    var rows = isMedia
+      ? [
+          ['平台 / 场地', s.venue],
+          ['类型', s.type_raw],
+          ['分类', s.category],
+          ['城市', s.city],
+          ['参与人', (s.cast || []).join('、')],
+          ['变更说明', s.change_note],
+          ['日期精度', precision]
+        ]
+      : [
+          ['城市', s.city],
+          ['剧场', s.venue],
+          ['分类', s.category],
+          ['巡演', s.tour],
+          ['同场演员', (s.cast || []).join('、')],
+          ['变更说明', s.change_note],
+          ['日期精度', precision]
+        ];
+    rows = rows.filter(function (r) { return r[1]; });
+
+    return '<div class="record-detail">' +
+      '<a class="back-link" href="#/overview">‹ 返回总览</a>' +
+      '<div class="rd-hero">' +
+        '<p class="rd-date">' + esc(dateText) + (s.time ? ' · <b>' + esc(s.time) + '</b>' : '') + '</p>' +
+        '<p class="rd-code" title="素材按此编号命名">编号 ' + esc(s.id) + '</p>' +
+        '<h2 class="rd-title">' + (work ? '<a href="' + workHref(s) + '">' + esc(recTitle(s)) + '</a>' : esc(recTitle(s) || '未命名场次')) + '</h2>' +
+        (s.role ? '<p class="rd-role">饰 ' + esc(roleDisplay(s)) + '</p>' : '') +
+        '<div class="rd-tags">' + typeTag(s) +
+          specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }).join('') +
+          statusTag(s) + '</div>' +
+      '</div>' +
+      '<div class="panel"><h2>' + (isMedia ? '本条信息' : '本场信息') + '</h2>' +
+        '<dl class="rd-grid">' + rows.map(function (r) {
+          return '<div><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+        }).join('') + '</dl>' +
+      '</div>' +
+      photosPanelHTML(s.photos, isMedia ? '现场 / 活动照片' : '本场照片', recTitle(s)) +
+      linksPanelHTML(s.links, isMedia ? '官方链接 / 相关平台' : '相关链接', '') +
+      (work ? '<div class="rd-more"><a class="btn" href="' + workHref(s) + '">查看作品档案 →</a></div>' : '') +
+    '</div>';
+  }
+
+  var MODULES = {
+
+    /* ---------- 首页 ---------- */
+    hero: {
+      label: '首页头图',
+      render: function () {
+        var citySet = {};
+        PERFORMED.forEach(function (s) { if (s.city) citySet[s.city] = 1; });
+        var cities = Object.keys(citySet).length;
+        var startYear = PERFORMED.length ? String(PERFORMED[0].date).slice(0, 4) : '2013';
+        var bioLines = String(SITE.bio || '').split('\n').filter(function (x) { return x.trim(); });
+        return '' +
+          '<section class="hero">' +
+            '<div class="hero-main">' +
+              '<p class="hero-bio">' + bioLines.map(function (line) {
+                return '<span>' + esc(line) + '</span>';
+              }).join('') + '</p>' +
+            '</div>' +
+            '<div class="hero-shot' + (SITE.portrait ? ' has-img' : '') + '" aria-hidden="true">' +
+              (SITE.portrait
+                ? '<img src="' + esc(imgUrl(SITE.portrait)) + '" alt="叶麒圣肖像">'
+                : '<span>肖像 / 剧照</span><em>素材待补</em>') +
+            '</div>' +
+          '</section>' +
+          socialHTML() +
+          '<div class="stat-strip">' +
+            kpiLinkHTML(worksByType('音乐剧'), '部音乐剧', '#/works?wf=musical') +
+            kpiLinkHTML(worksByType('话剧'), '部话剧', '#/works?wf=play') +
+            kpiLinkHTML(cities, '座城市', '#/cities') +
+            kpiLinkHTML(startYear, '年至今', '#/report?tab=total') +
+          '</div>';
+      }
+    },
+
+    nextshow: {
+      label: '下一场倒计时',
+      render: function () {
+        return nextShowHTML();
+      },
+      bind: function (root) {
+        bindNextShow(root);
+      }
+    },
+
+    entries: {
+      label: '页面入口',
+      render: function () {
+        var list = [
+          ['#/calendar', '日历', '按月查看排期、倒计时与同场卡司', 'calendar'],
+          ['#/report', '报告', '年度 / 总报告，按已演场次统计', 'report'],
+          ['#/works', '作品', '舞台作品 + 音乐、MV、杂志与影视', 'work'],
+          ['#/overview', '总览', '全部记录检索与筛选', 'overview']
+        ];
+        var icons = {
+          calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M8 14h2M14 14h2M8 17h2"/>',
+          report: '<path d="M5 20V10M12 20V4M19 20v-7M3 20h18"/>',
+          work: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 5.5v14M8 7h8M8 10h6"/>',
+          overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'
+        };
+        return '<div class="entry-grid">' + list.map(function (x) {
+          return '<a class="entry-card" href="' + x[0] + '" title="' + esc(x[1] + ' · ' + x[2]) + '">' +
+            '<i class="entry-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' + icons[x[3]] + '</svg></i>' +
+            '<span class="entry-text"><b>' + x[1] + '</b><span class="entry-desc">' + x[2] + '</span></span></a>';
+        }).join('') + '</div>' +
+        (annualEdition('') ?
+          '<a class="annual-card" href="#/annual" title="' + esc(ANNUAL_TITLE) + ' · 长图回顾">' +
+            '<img class="annual-thumb" src="' + esc(imgUrl(annualEdition('').thumb)) + '" alt="" loading="lazy">' +
+            '<span class="annual-text"><b>' + esc(ANNUAL_TITLE) + '</b><span>长图回顾 · 手机逐张下滑阅读</span></span>' +
+            '<span class="annual-arrow" aria-hidden="true">›</span>' +
+          '</a>' : '');
+      },
+      /* 首页首次进入弹一次年终总结封面（每个会话只弹一次） */
+      bind: function (root) {
+        var ed = annualEdition('');
+        if (state.page !== 'home' || !ed) return;
+        var KEY = 'yqs-annual-tip';
+        try { if (sessionStorage.getItem(KEY) === '1') return; } catch (e) { return; }
+        var wrap = document.createElement('div');
+        wrap.className = 'an-modal';
+        wrap.innerHTML =
+          '<div class="an-modal-box" role="dialog" aria-modal="true" aria-label="' + esc(ANNUAL_TITLE) + '">' +
+            '<button type="button" class="an-modal-x" aria-label="关闭">×</button>' +
+            '<a class="an-modal-img" href="#/annual/' + esc(ed.year) + '"><img src="' + esc(imgUrl(ed.cover)) +
+              '" alt="' + esc(ANNUAL_TITLE) + ' 首图"></a>' +
+          '</div>';
+        document.body.appendChild(wrap);
+        function close() {
+          try { sessionStorage.setItem(KEY, '1'); } catch (e) {}
+          wrap.parentNode && wrap.parentNode.removeChild(wrap);
+          document.removeEventListener('keydown', onKey);
+        }
+        function onKey(e) { if (e.key === 'Escape') close(); }
+        wrap.addEventListener('click', function (e) {
+          if (e.target === wrap || e.target.classList.contains('an-modal-x')) close();
+          else if (e.target.closest && e.target.closest('a')) close();
+        });
+        document.addEventListener('keydown', onKey);
+      }
+    },
+
+    recent: {
+      label: '近期演出',
+      render: function () {
+        var past = ACTUAL_STAGE.filter(function (s) { return s.date <= TODAY; }).slice(-3).reverse();
+        /* 未演 3 场：倒序排，最近的一场贴着「今天」 */
+        var future = ACTUAL_STAGE.filter(function (s) { return s.date > TODAY; }).slice(0, 3).reverse();
+        if (!past.length && !future.length) return '';
+        var now = toDate(TODAY);
+        var nowRow = '<div class="tl-now"><span class="tl-now-k">今天</span>' +
+          '<b>' + pad2(now.getMonth() + 1) + '.' + pad2(now.getDate()) + '</b>' +
+          (weekShort(TODAY) ? '<em>' + esc(weekdayTagged(TODAY)) + '</em>' : '') + '</div>';
+        var rows = function (list) { return list.map(ovRowHTML).join(''); };
+        var tip = '<svg class="rail-tip" viewBox="0 0 13 8" aria-hidden="true">' +
+          '<path d="M1 7 L6.5 1.5 L12 7" fill="none" stroke="currentColor" stroke-width="1.3" ' +
+          'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        return '<div class="home-search">' +
+            '<input id="home-q" type="search" placeholder="搜剧目、角色、城市或同场演员" autocomplete="off">' +
+            '<button class="btn primary sm" id="home-go" type="button">搜索</button>' +
+          '</div>' +
+          '<div class="panel is-link"><div class="panel-head"><h2>近期演出</h2>' +
+          '<a class="more" href="#/calendar">全部日历 →</a></div>' +
+          '<div class="recent-wrap">' +
+            (future.length
+              ? '<div class="recent-grp">' +
+                  '<div class="recent-rail rail-up">' + tip + '<i class="rail-label">Upcoming</i></div>' +
+                  '<div class="recent-block ov-list">' + rows(future) + '</div>' +
+                '</div>'
+              : '') +
+            nowRow +
+            (past.length
+              ? '<div class="recent-grp">' +
+                  '<div class="recent-rail rail-down">' + tip + '<i class="rail-label">Past</i></div>' +
+                  '<div class="recent-block ov-list">' + rows(past) + '</div>' +
+                '</div>'
+              : '') +
+          '</div></div>';
+      },
+      bind: function (root) {
+        var input = root.querySelector('#home-q');
+        var btn = root.querySelector('#home-go');
+        if (input && btn) {
+          var go = function () {
+            var v = (input.value || '').trim();
+            if (!v) { input.focus(); return; }
+            location.hash = '#/overview?q=' + encodeURIComponent(v);
+          };
+          btn.addEventListener('click', go);
+          input.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') go();
+          });
+        }
+        /* 整张近期演出卡片可点：跳到日历 */
+        var panel = root.querySelector('.panel.is-link');
+        if (panel) {
+          panel.addEventListener('click', function (e) {
+            if (e.target.closest('a')) return;
+            location.hash = '#/calendar';
+          });
+        }
+      }
+    },
+
+    featured: {
+      label: '代表作品',
+      render: function () {
+        var picks = ['w19', 'w25', 'w18', 'w29', 'w21', 'w20'];
+        var list = picks.map(function (id) { return WORK_BY_ID[id]; }).filter(Boolean);
+        return '<div class="panel"><div class="panel-head"><h2>代表作品</h2>' +
+          '<a class="more" href="#/works">全部作品 →</a></div>' +
+          '<div class="work-grid">' + list.map(workCardHTML).join('') + '</div></div>';
+      }
+    },
+
+    career: {
+      label: '职业时间轴与荣誉',
+      render: function () {
+        var tl = (SITE.timeline || []).map(function (x) {
+          return '<li><span class="tl-date">' + esc(x.date) + '</span>' +
+            '<div class="tl-body"><b>' + esc(x.title) + '</b><p>' + esc(x.text) + '</p></div></li>';
+        }).join('');
+        var aw = (SITE.awards || []).map(function (a) {
+          return '<li><span class="aw-year">' + esc(a.year) + '</span><span class="aw-title">' + esc(a.title) + '</span></li>';
+        }).join('');
+        return '<div class="two-col">' +
+          '<div class="panel"><h2>职业时间轴</h2><ul class="tl">' + tl + '</ul></div>' +
+          '<div class="panel"><h2>获奖与荣誉</h2><ul class="awards">' + aw + '</ul>' +
+            '<p class="panel-note">以公开资料整理，获奖年份与主办方名称待逐条核对。</p></div>' +
+        '</div>';
+      }
+    },
+
+    about: {
+      label: '音乐作品与链接',
+      render: function () {
+        var m = SITE.media || {};
+        var media = [];
+        (m.album || []).forEach(function (x) { media.push(['专辑', x.title, x.date, x.note, x.role]); });
+        (m.single || []).forEach(function (x) { media.push(['单曲', x.title, x.date, x.note, x.role]); });
+        (m.lyric || []).forEach(function (x) { media.push(['作词', x.title, '', x.note, x.role]); });
+        (m.mv || []).forEach(function (x) { media.push(['MV', x.title, '', [x.role, x.note].filter(Boolean).join(' · '), '']); });
+        var notes = (SITE.notes || []).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('');
+        return '<div class="panel"><h2>音乐作品</h2>' +
+          (media.length ? '<div class="media-list">' + media.map(function (x) {
+            return '<div class="media-row"><span class="tag gray">' + esc(x[0]) + '</span>' +
+              '<b>' + esc(x[1]) + '</b><span>' + esc(x[2] ? fmtDate(x[2]) : '') + '</span><em>' +
+              esc([x[4], x[3]].filter(Boolean).join(' · ')) + '</em></div>';
+          }).join('') + '</div>' : '') +
+          (m.note ? '<p class="panel-note">' + esc(m.note) + '</p>' : '') +
+          '<h2 class="mt">数据说明</h2><ul class="notes">' + notes + '</ul></div>';
+      }
+    },
+
+    /* ---------- 日历 ---------- */
+    cal: {
+      label: '排期日历',
+      data: true,
+      render: function () {
+        if (!state.calYear) initCalMonth();
+        var nextHTML = nextShowHTML();
+        var monthShows = calList();
+        if (!state.calDay) {
+          var todayIn = monthShows.filter(function (s) { return s.date === TODAY; })[0];
+          var nextIn = monthShows.filter(function (s) { return s.date > TODAY; })[0];
+          var lastPast = monthShows.filter(function (s) { return s.date < TODAY; }).slice(-1)[0];
+          var pick = todayIn || nextIn || lastPast;
+          state.calDay = pick ? pick.date.slice(8, 10) : '01';
+        }
+
+        var years = {};
+        SHOWS.forEach(function (s) { years[String(s.date).slice(0, 4)] = 1; });
+
+        return '' +
+          nextHTML +
+          '<div class="cal-head">' +
+            '<div class="cal-picker">' +
+              '<button id="cal-date-btn" class="f-citybtn' + (state.calPop ? ' is-active' : '') + '" type="button">' +
+                '<span>' + esc(state.calYear + ' 年 ' + state.calMonth + ' 月') + '</span>' + POP_CARET +
+              '</button>' +
+            '</div>' +
+            '<div class="cal-head-actions">' +
+              '<button class="ghost sm" data-nav="-1" type="button" aria-label="上个月">‹</button>' +
+              '<button class="ghost sm" data-today="1" type="button">今天</button>' +
+              '<button class="ghost sm" data-nav="1" type="button" aria-label="下个月">›</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="city-pop' + (state.calPop ? ' is-open' : '') + '" id="cal-pop">' +
+            '<div class="cp-head"><b>选择年月：先选年份，再选月份</b></div>' +
+            '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div>' +
+          '</div>' +
+          '<div class="cal-legend">' +
+            CAT_ORDER.map(function (c) {
+              return '<span><i class="dot ' + (CAT_DOT[c] || 'other') + '"></i>' + esc(c) + '</span>';
+            }).join('') +
+            '<span><i class="dot off"></i>取消 / 延期</span>' +
+          '</div>' +
+          '<div class="cal-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>' +
+          '<div class="cal-grid">' + calGridHTML(monthShows) + '</div>' +
+          '<div class="cal-day">' +
+            '<div class="cal-day-head">' +
+              '<div class="seg cal-mode">' +
+                '<button type="button" data-cmode="month" class="' + (state.calMode === 'month' ? 'is-on' : '') + '">本月全部</button>' +
+                '<button type="button" data-cmode="day" class="' + (state.calMode === 'day' ? 'is-on' : '') + '">只看当日</button>' +
+              '</div>' +
+            '</div>' +
+            calDayListHTML(monthShows) +
+          '</div>';
+      },
+      bind: function (root) {
+        bindNextShow(root);
+        root.querySelectorAll('[data-nav]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            state.calMonth += parseInt(btn.getAttribute('data-nav'), 10);
+            if (state.calMonth < 1) { state.calMonth = 12; state.calYear--; }
+            if (state.calMonth > 12) { state.calMonth = 1; state.calYear++; }
+            state.calDay = '';
+            refreshData();
+          });
+        });
+        var todayBtn = root.querySelector('[data-today]');
+        if (todayBtn) todayBtn.addEventListener('click', function () {
+          state.calYear = +TODAY.slice(0, 4);
+          state.calMonth = +TODAY.slice(5, 7);
+          state.calDay = TODAY.slice(8, 10);
+          refreshData();
+        });
+        /* 年月筛选：与总览一致的两级弹层（左年右月，均带计数，无「全部」） */
+        var yc = {}, ymc = {};
+        SHOWS.forEach(function (s) {
+          var d = String(s.date || '');
+          if (d.length >= 4) { var y4 = d.slice(0, 4); yc[y4] = (yc[y4] || 0) + 1; }
+          if (d.length >= 7) { var k7 = d.slice(0, 7); ymc[k7] = (ymc[k7] || 0) + 1; }
+        });
+        mountTwoLevel(root, {
+          btnSel: '#cal-date-btn', popId: 'cal-pop', flag: 'calPop', noAll: true,
+          getLefts: function () {
+            return Object.keys(yc).sort().map(function (y) {
+              return { val: y, label: y + ' 年', count: yc[y] };
+            });
+          },
+          getRights: function (y) {
+            var out = [];
+            for (var m = 1; m <= 12; m++) {
+              var mm = pad2(m), c = y ? (ymc[y + '-' + mm] || 0) : 0;
+              if (c) out.push({ val: String(m), label: m + ' 月', count: c });
+            }
+            return out;
+          },
+          curLeft: function () { return String(state.calYear); },
+          curRight: function () { return String(state.calMonth); },
+          onLeft: function (v) { if (v) { state.calYear = +v; state.calDay = ''; } },
+          onRight: function (v) {
+            if (!v) return;
+            state.calMonth = +v;
+            state.calDay = '';
+            state.calMode = 'month';
+          },
+          label: function () { return state.calYear + ' 年 ' + state.calMonth + ' 月'; },
+          isOn: function () { return false; }
+        });
+        var grid = root.querySelector('.cal-grid');
+        if (grid) grid.addEventListener('click', function (e) {
+          var cell = e.target.closest('.cal-cell.has');
+          if (!cell) return;
+          state.calDay = cell.getAttribute('data-day');
+          state.calMode = 'day';
+          refreshData();
+          var detail = document.querySelector('.cal-day');
+          if (detail && detail.scrollIntoView) detail.scrollIntoView();
+        });
+        root.querySelectorAll('[data-cmode]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            state.calMode = b.getAttribute('data-cmode');
+            refreshData();
+          });
+        });
+        root.querySelectorAll('.day-card[data-href]').forEach(function (card) {
+          card.addEventListener('click', function () {
+            location.hash = card.getAttribute('data-href').replace(/^#/, '');
+          });
+        });
+      }
+    },
+
+    /* ---------- 报告 ---------- */
+    report: {
+      label: '演出报告',
+      data: true,
+      render: function () {
+        var years = tally(MUSICAL, function (s) { return s.date.slice(0, 4); })
+          .map(function (r) { return r.k; }).sort().reverse();
+        if (!state.reportYear || years.indexOf(state.reportYear) === -1) {
+          var cur = String(new Date().getFullYear());
+          state.reportYear = years.indexOf(cur) >= 0 ? cur : (years[0] || cur);
+        }
+        var annual = MUSICAL.filter(function (s) { return s.date.slice(0, 4) === state.reportYear; });
+        var head = '<div class="report-head">' +
+          '<div class="seg" role="tablist">' +
+            '<button type="button" data-tab="annual" class="' + (state.reportTab === 'annual' ? 'is-on' : '') + '">年度报告</button>' +
+            '<button type="button" data-tab="total" class="' + (state.reportTab === 'total' ? 'is-on' : '') + '">总报告</button>' +
+          '</div>' +
+          (state.reportTab === 'annual' ?
+            '<div class="report-year-wrap">' +
+              '<button id="rep-annual-btn" class="rep-annual' + (state.annualPop ? ' is-open' : '') +
+                '" type="button"><span>年终总结</span>' + POP_CARET + '</button>' +
+              '<button id="rep-year-btn" class="f-citybtn' + (state.repYearPop ? ' is-active' : '') + '" type="button">' +
+                '<span>' + esc(state.reportYear + ' 年') + '</span>' + POP_CARET + '</button>' +
+            '</div>' : '') +
+          (state.reportTab === 'total' ? rangeBarHTML() : '') +
+        '</div>' +
+        (state.reportTab === 'annual' ?
+          '<div class="city-pop' + (state.repYearPop ? ' is-open' : '') + '" id="rep-year-pop">' +
+            '<div class="cp-head"><b>选择报告年份</b></div>' +
+            '<div class="cp-body single"><ul class="cp-col cp-prov"></ul></div>' +
+          '</div>' : '') +
+        (state.reportTab === 'annual' ?
+          '<div class="city-pop' + (state.annualPop ? ' is-open' : '') + '" id="rep-annual-pop">' +
+            '<div class="cp-head"><b>选择年终总结</b></div>' +
+            '<div class="cp-body single"><ul class="cp-col cp-prov"></ul></div>' +
+          '</div>' : '') +
+        (state.reportTab === 'total' ? rangePopsHTML() : '');
+        return '<div class="report-top">' + head + '</div>' +
+          (state.reportTab === 'annual' ? annualReport(annual) : totalReport());
+      },
+      bind: function (root) {
+        root.querySelectorAll('[data-tab]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            state.reportTab = b.getAttribute('data-tab');
+            refreshData();
+          });
+        });
+        /* 年度报告：年份单级弹层（与总览筛选同形式） */
+        mountTwoLevel(root, {
+          btnSel: '#rep-year-btn', popId: 'rep-year-pop', flag: 'repYearPop', single: true,
+          getLefts: function () {
+            return tally(MUSICAL, function (s) { return s.date.slice(0, 4); })
+              .map(function (r) { return { val: r.k, label: r.k + ' 年', count: r.v }; })
+              .sort(function (a, b) { return a.val < b.val ? 1 : -1; });
+          },
+          curLeft: function () { return state.reportYear; },
+          onLeft: function (v) { if (v) state.reportYear = v; },
+          label: function () { return state.reportYear + ' 年'; },
+          isOn: function () { return false; }
+        });
+        /* 年度报告：年终总结下拉（按年份进入长图） */
+        mountTwoLevel(root, {
+          btnSel: '#rep-annual-btn', popId: 'rep-annual-pop', flag: 'annualPop', single: true,
+          getLefts: function () {
+            return ANNUAL_EDITIONS.map(function (e) {
+              return { val: e.year, label: e.year + ' ' + ANNUAL_TITLE };
+            });
+          },
+          curLeft: function () { return state.annualYear || (ANNUAL_EDITIONS[0] || {}).year; },
+          onLeft: function (v) { if (v) location.hash = '#/annual/' + v; },
+          label: function () { return '年终总结'; },
+          isOn: function () { return false; }
+        });
+        /* 总报告：开始 / 结束年月，左年右月两级弹层（与总览同形式） */
+        function rangeYears() {
+          return tally(REPORT, function (s) { return s.date.slice(0, 4); })
+            .map(function (r) { return { val: r.k, label: r.k + ' 年', count: r.v }; })
+            .sort(function (a, b) { return a.val < b.val ? 1 : -1; });
+        }
+        function rangeMonths(year) {
+          var counts = {};
+          REPORT.forEach(function (s) {
+            if (year && s.date.slice(0, 4) !== year) return;
+            var m = s.date.slice(5, 7);
+            counts[m] = (counts[m] || 0) + 1;
+          });
+          return Object.keys(counts).sort().map(function (m) {
+            return { val: m, label: m + ' 月', count: counts[m] };
+          });
+        }
+        mountTwoLevel(root, {
+          btnSel: '#rep-from', popId: 'range-pop', flag: 'rangePop',
+          leftAllLabel: '全部年份', rightAllLabel: '全年',
+          getLefts: rangeYears, getRights: rangeMonths,
+          curLeft: function () { return state.rangeY; },
+          curRight: function () { return state.rangeM; },
+          onLeft: function (v) { state.rangeY = v; state.rangeM = ''; },
+          onRight: function (v) { state.rangeM = v; },
+          onClear: function () { state.rangeY = ''; state.rangeM = ''; },
+          label: function () { return ymText(state.rangeY, state.rangeM, '01', '全部'); },
+          isOn: function () { return !!state.rangeY; }
+        });
+        mountTwoLevel(root, {
+          btnSel: '#rep-to', popId: 'range2-pop', flag: 'range2Pop',
+          leftAllLabel: '全部年份', rightAllLabel: '全年',
+          getLefts: rangeYears, getRights: rangeMonths,
+          curLeft: function () { return state.rangeY2; },
+          curRight: function () { return state.rangeM2; },
+          onLeft: function (v) { state.rangeY2 = v; state.rangeM2 = ''; },
+          onRight: function (v) { state.rangeM2 = v; },
+          onClear: function () { state.rangeY2 = ''; state.rangeM2 = ''; },
+          label: function () { return ymText(state.rangeY2, state.rangeM2, '12', '全部'); },
+          isOn: function () { return !!state.rangeY2; }
+        });
+        root.querySelectorAll('[data-range]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var v = b.getAttribute('data-range');
+            if (!v) { state.rangeY = ''; state.rangeM = ''; state.rangeY2 = ''; state.rangeM2 = ''; }
+            else { state.rangeY = v.slice(0, 4); state.rangeM = v.slice(5, 7); state.rangeY2 = ''; state.rangeM2 = ''; }
+            refreshData();
+          });
+        });
+        bindRoleClouds(root);
+      }
+    },
+
+    /* ---------- 作品档案 ---------- */
+    works: {
+      label: '作品档案',
+      data: true,
+      render: function () {
+        if (state.workId && WORK_BY_ID[state.workId]) return workDetailHTML(WORK_BY_ID[state.workId]);
+        var filters = [
+          ['all', '全部'], ['musical', '音乐剧'],
+          ['play', '话剧'], ['concert', '音乐会'], ['program', '节目'], ['screen', '影视']
+        ];
+        /* 第二行：只跳到页面里对应的卡片，不替换整页内容；四字标签拆成两行 */
+        var filters2 = [
+          ['music', '音乐作品'], ['press', '杂志拍摄'], ['媒体宣传', '媒体宣传'],
+          ['线下宣发', '线下宣发'], ['文娱盛典', '文娱盛典'], ['图文刊物', '图文刊物'],
+          ['品牌商务', '品牌商务']
+        ];
+        var seg1 = '<div class="seg work-seg">' + filters.map(function (f) {
+          return '<button type="button" data-wf="' + f[0] + '" class="' + (state.workFilter === f[0] ? 'is-on' : '') + '">' + f[1] + '</button>';
+        }).join('') + '</div>';
+        var seg2 = '<div class="seg work-seg seg-two">' + filters2.map(function (f) {
+          var label = f[1].length > 2 ? f[1].slice(0, 2) + '<br>' + f[1].slice(2) : f[1];
+          var anchor = 'sec-' + f[0];
+          return '<button type="button" data-jump="' + f[0] + '" data-anchor="' + anchor + '" class="' +
+            (state.workJump === f[0] ? 'is-on' : '') + '">' + label + '</button>';
+        }).join('') + '</div>';
+        var html = '<div class="work-filters">' + seg1 + seg2 + '</div>';
+
+        var list = PRODUCTIONS.filter(function (w) { return matchWorkFilter(w); })
+          .sort(function (a, b) { return workStart(a) < workStart(b) ? 1 : -1; });
+        var music = list.filter(function (w) { return w.typeLabel === '音乐剧'; });
+        var play = list.filter(function (w) { return w.typeLabel === '话剧'; });
+        var concerts = list.filter(function (w) { return w.category === '音乐现场'; });
+        var programs = list.filter(function (w) { return w.category === '文娱盛典'; });
+        var screens = list.filter(function (w) { return w.kind === 'screen'; });
+
+        function section(title, arr, note) {
+          if (!arr.length) return '';
+          return '<div class="panel work-section"><div class="panel-head"><h2>' + esc(title) +
+            '<span class="count">' + arr.length + '</span></h2>' +
+            (note ? '<em class="panel-sub">' + esc(note) + '</em>' : '') + '</div>' +
+            '<div class="work-grid">' + arr.map(workCardHTML).join('') + '</div></div>';
+        }
+        html += section('音乐剧', music);
+        html += section('话剧', play);
+        html += section('音乐会', concerts);
+        html += section('节目', programs);
+        html += section('影视', screens, '电影 / 剧集 / 网剧');
+        var orphans = MEDIA.filter(function (s) { return !s.production || !WORK_BY_ID[s.production]; });
+        ['媒体宣传', '线下宣发', '文娱盛典', '图文刊物', '品牌商务'].forEach(function (c) {
+          html += mediaPanelHTML(orphans.filter(function (s) { return s.category === c; }), c, '', 'sec-' + c);
+        });
+        return html;
+      },
+      bind: function (root) {
+        root.querySelectorAll('[data-wf]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            state.workFilter = b.getAttribute('data-wf');
+            state.workJump = '';
+            refreshData();
+          });
+        });
+        root.querySelectorAll('[data-jump]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            state.workJump = b.getAttribute('data-jump');
+            refreshData();
+            scrollToSection(b.getAttribute('data-anchor'));
+          });
+        });
+        var bar = root.querySelector('.work-filters');
+        if (bar) mountWorkBar(bar);
+        /* 城市与剧场：按实际行高裁到「表头 + 7 行」，其余滚动查看 */
+        root.querySelectorAll('.place-scroll[data-rows]').forEach(function (box) {
+          var rows = box.querySelectorAll('tbody tr');
+          var head = box.querySelector('thead tr');
+          var h = head ? head.getBoundingClientRect().height : 0;
+          var n = Math.min(7, rows.length);
+          for (var i = 0; i < n; i++) h += rows[i].getBoundingClientRect().height;
+          if (h > 0) box.style.maxHeight = Math.ceil(h) + 'px';
+        });
+      }
+    },
+
+    /* ---------- 音乐作品 ---------- */
+    music: {
+      label: '音乐作品',
+      data: true,
+      render: function () {
+        if (state.workId) return '';
+        var rows = musicRows();
+        if (!rows.length) return '';
+        var groups = [];
+        ['专辑 / EP', '单曲 / OST', 'MV'].forEach(function (g) {
+          var arr = rows.filter(function (x) { return x.group === g; });
+          if (arr.length) groups.push([g, arr]);
+        });
+        return '<div class="panel" id="sec-music"><div class="panel-head"><h2>音乐作品' +
+          '<span class="count">' + rows.length + '</span></h2>' +
+          '<em class="panel-sub">专辑 · 单曲 · OST · 作词 · MV</em></div>' +
+          groups.map(function (g) {
+            return '<div class="media-group"><h3>' + esc(g[0]) + '</h3>' +
+              '<div class="music-list">' + g[1].map(function (x) {
+                var sub = [x.tag, x.note].filter(Boolean).join(' · ');
+                return '<div class="music-row">' +
+                  '<span class="music-date">' + esc(x.date ? fmtDate(x.date, '.') : '—') + '</span>' +
+                  '<span class="music-main"><b>' + esc(x.title || '') + '</b>' +
+                    (sub ? '<i>' + esc(sub) + '</i>' : '') + '</span>' +
+                  '<span class="music-tag">' + esc(x.kind || g[0]) + '</span>' +
+                '</div>';
+              }).join('') + '</div></div>';
+          }).join('') +
+          '<p class="panel-note">按发行时间倒序；曲目与平台信息以音乐平台 / 官方公告为准。</p></div>';
+      }
+    },
+
+    /* ---------- 杂志 / 拍摄 ---------- */
+    press: {
+      label: '杂志与拍摄',
+      data: true,
+      render: function () {
+        if (state.workId) return '';
+        var list = SITE.press || [];
+        if (!list.length) return '';
+        return '<div class="panel" id="sec-press"><div class="panel-head"><h2>杂志与拍摄</h2>' +
+          '<em class="panel-sub">封面 · 内页 · 电子刊</em></div>' +
+          '<div class="press-grid">' + list.map(function (p) {
+            return '<div class="press-card"><b>' + esc(p.title || '') + '</b>' +
+              '<span>' + esc([p.date, p.note].filter(Boolean).join(' · ')) + '</span></div>';
+          }).join('') + '</div>' +
+          '<p class="panel-note">杂志与拍摄记录持续补充中，欢迎提供刊期与图源。</p></div>';
+      }
+    },
+
+    /* ---------- 总览 ---------- */
+    overview: {
+      label: '记录总览',
+      data: true,
+      render: function () {
+        if (state.showId) return showDetailHTML(state.showId);
+        var list = filtered().slice().reverse();
+        var shown = list.slice(0, state.limit);
+        return '' +
+          '<div class="ov-head">' +
+            '<div><b>' + list.length + '</b> 条记录<span>演出记录收录，早年可能不全</span></div>' +
+          '</div>' +
+          (shown.length ? '<div class="ov-list">' + shown.map(ovRowHTML).join('') + '</div>' :
+            '<div class="empty">没有符合条件的记录</div>') +
+          (list.length > state.limit ?
+            '<button class="load-more" id="more-btn" type="button">加载更多（还有 ' +
+            (list.length - state.limit) + ' 条）</button>' : '');
+      },
+      bind: function (root) {
+        var more = root.querySelector('#more-btn');
+        if (more) more.addEventListener('click', function () {
+          state.limit += 80;
+          refreshData();
+        });
+      }
+    },
+
+    /* ---------- 筛选栏 ---------- */
+    filters: {
+      label: '筛选栏',
+      render: function () {
+        if (state.showId) return '';
+        var caret = '<svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+        function fbtn(id, label, on, active) {
+          return '<button id="' + id + '" class="f-citybtn' + (on ? ' is-on' : '') +
+            (active ? ' is-active' : '') + '" type="button"><span>' + esc(label) + '</span>' + caret + '</button>';
+        }
+        return '' +
+          '<div class="filters">' +
+            '<input id="q" type="search" placeholder="搜剧目 / 角色 / 城市 / 同场演员" autocomplete="off" value="' + esc(state.q) + '">' +
+            filterRangeBarHTML() +
+            '<div class="filter-row">' +
+              fbtn('f-city', cityFilterLabel(), !!state.cities.length, !!state.cityPop) +
+              fbtn('f-type', typeFilterLabel(), !!state.types.length, !!state.typePop) +
+              '<button id="reset" class="ghost" type="button">重置</button>' +
+            '</div>' +
+            '<div class="f-chips" id="f-chips"></div>' +
+          '</div>' +
+          '<div class="city-pop' + (state.cityPop ? ' is-open' : '') + '" id="city-pop">' +
+            '<div class="cp-head"><b>按城市筛选 · 可多选</b><button type="button" class="cp-clear">清除</button></div>' +
+            '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div>' +
+          '</div>' +
+          '<div class="city-pop' + (state.typePop ? ' is-open' : '') + '" id="type-pop">' +
+            '<div class="cp-head"><b>按类型筛选 · 可多选</b><button type="button" class="cp-clear">清除</button></div>' +
+            '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div>' +
+          '</div>';
+      },
+      bind: function (root) {
+        if (state.showId) return;
+        /* ---------- 开始 / 结束年月 + 省 / 市 / 类型多选 ---------- */
+        var rangePicker = mountFilterRange(root);
+        var recordPicker = mountCityTypeFilters(root, true);
+
+        /* ---------- 搜索框 ---------- */
+        var qEl = root.querySelector('#q');
+        qEl.addEventListener('input', debounce(function (e) {
+          state.q = e.target.value;
+          state.limit = 60;
+          refreshData();
+        }, 160));
+
+        /* ---------- 重置：清空全部筛选并同步所有弹层按钮 ---------- */
+        root.querySelector('#reset').addEventListener('click', function () {
+          state.q = ''; state.scope = '';
+          clearDateRange();
+          state.cities = []; state.types = [];
+          state.limit = 60;
+          state.cityPop = false; state.typePop = false;
+          state.fltFromPop = false; state.fltToPop = false;
+          qEl.value = '';
+          if (recordPicker) recordPicker.sync();
+          if (rangePicker) rangePicker.sync();
+          refreshData();
+        });
+      }
+    },
+
+    /* ---------- 兼容旧模块 ---------- */
+    timeline: {
+      label: '年表（旧）',
+      data: true,
+      settings: [{ key: 'order', label: '排序', type: 'select', options: [['desc', '新的在上'], ['asc', '旧的在上']] }],
+      render: function (st) {
+        var desc = (st.order || 'desc') === 'desc';
+        var list = filtered().slice().sort(function (a, b) {
+          if (a.date !== b.date) return a.date < b.date ? (desc ? 1 : -1) : (desc ? -1 : 1);
+          var ta = a.time || '', tb = b.time || '';
+          return ta < tb ? -1 : ta > tb ? 1 : 0;
+        });
+        if (!list.length) return '<div class="empty">没有符合条件的记录</div>';
+        var counts = {};
+        list.forEach(function (s) {
+          if (!isActualShow(s)) return;
+          var y = String(s.date || '').slice(0, 4);
+          counts[y] = (counts[y] || 0) + 1;
+        });
+        var html = '', curY = null;
+        list.forEach(function (s) {
+          var y = String(s.date || '').slice(0, 4);
+          if (y !== curY) {
+            if (curY !== null) html += '</div>';
+            curY = y;
+            html += '<div class="year-block"><div class="year-head"><strong>' + esc(y) + '</strong><span>' +
+              (counts[y] || 0) + ' 场</span></div>';
+          }
+          html += recHTML(s);
+        });
+        return html + (curY !== null ? '</div>' : '');
+      }
+    },
+
+    stats: {
+      label: '统计（旧）',
+      data: true,
+      settings: [{ key: 'topN', label: '榜单条数', type: 'number', min: 3, max: 30 }],
+      render: function (st) {
+        var topN = parseInt(st.topN, 10) || 12;
+        var list = filteredStage();
+        var years = tally(list, function (s) { return String(s.date || '').slice(0, 4); });
+        var titles = tally(list, function (s) { return s.title; });
+        var cities = tally(list, function (s) { return s.city; });
+        return '<div class="kpis">' + kpiHTML(list.length, '场次') + kpiHTML(titles.length, '剧目') +
+          kpiHTML(cities.length, '城市') + kpiHTML(years.length, '年份') + '</div>' +
+          barPanel('剧目 Top ' + topN, titles, topN, ' 场') +
+          barPanel('城市分布', cities, 10, ' 场');
+      }
+    },
+
+    note: {
+      label: '文字段落',
+      settings: [{ key: 'text', label: '内容', type: 'textarea' }],
+      render: function (st) {
+        if (!st.text) return '<p class="mod-note">（空文字段落，可在编辑模式里填写内容）</p>';
+        return '<p class="mod-note">' + esc(st.text) + '</p>';
+      }
+    },
+
+    divider: {
+      label: '分隔线',
+      render: function () { return '<hr class="mod-hr">'; }
+    },
+
+    /* ---------- 年终总结：长图逐张满屏阅读 ---------- */
+    annual: {
+      label: '年终总结',
+      render: function () {
+        var ed = annualEdition(state.annualYear);
+        if (!ed || !ed.pages.length) return '<p class="mod-err">年终总结图片待补。</p>';
+        state.annualYear = ed.year;
+        var n = ed.pages.length;
+        var slides = ed.pages.map(function (src, i) {
+          return '<section class="an-slide' + (i === 0 ? ' is-on' : '') + '" data-i="' + i + '">' +
+            '<img src="' + esc(imgUrl(src)) + '" alt="' + esc(ed.year + ' ' + ANNUAL_TITLE) + ' 第 ' + (i + 1) + ' 张"' +
+            (i ? ' loading="lazy"' : '') + ' onerror="this.remove()">' +
+          '</section>';
+        }).join('');
+        var dots = ed.pages.map(function (_, i) {
+          return '<button type="button" class="an-dot' + (i === 0 ? ' is-on' : '') +
+            '" data-go="' + i + '" aria-label="第 ' + (i + 1) + ' 张"></button>';
+        }).join('');
+        return '<div class="annual">' +
+          '<div class="an-top">' +
+            '<a class="an-back" href="#/report">‹ 报告</a>' +
+            '<b class="an-title">' + esc(ed.year + ' ' + ANNUAL_TITLE) + '</b>' +
+            '<span class="an-count"><b id="an-cur">1</b> / ' + n + '</span>' +
+          '</div>' +
+          '<div class="an-body" id="an-body">' + slides + '</div>' +
+          '<div class="an-bot">' +
+            '<button type="button" class="an-btn" id="an-prev" aria-label="上一张" disabled>‹</button>' +
+            '<div class="an-dots">' + dots + '</div>' +
+            '<button type="button" class="an-btn" id="an-next" aria-label="下一张">›</button>' +
+          '</div>' +
+        '</div>';
+      },
+      bind: function (root) {
+        var body = root.querySelector('#an-body');
+        if (!body) return;
+        var slides = [].slice.call(body.querySelectorAll('.an-slide'));
+        var n = slides.length, i = 0;
+        var cur = root.querySelector('#an-cur');
+        var prev = root.querySelector('#an-prev'), next = root.querySelector('#an-next');
+        var dots = [].slice.call(root.querySelectorAll('.an-dot'));
+        function go(k) {
+          k = Math.max(0, Math.min(n - 1, k));
+          i = k;
+          slides.forEach(function (s, j) {
+            s.classList.toggle('is-on', j === k);
+            if (j === k) s.scrollTop = 0;
+          });
+          dots.forEach(function (d, j) { d.classList.toggle('is-on', j === k); });
+          if (cur) cur.textContent = String(k + 1);
+          if (prev) prev.disabled = k === 0;
+          if (next) next.disabled = k === n - 1;
+        }
+        if (prev) prev.addEventListener('click', function () { go(i - 1); });
+        if (next) next.addEventListener('click', function () { go(i + 1); });
+        dots.forEach(function (d) {
+          d.addEventListener('click', function () { go(+d.getAttribute('data-go')); });
+        });
+        /* 左右滑动翻张；上下滑动留给长图本身 */
+        var sx = 0, sy = 0;
+        body.addEventListener('touchstart', function (e) {
+          var t = e.touches[0];
+          sx = t.clientX; sy = t.clientY;
+        }, { passive: true });
+        body.addEventListener('touchend', function (e) {
+          var t = e.changedTouches[0];
+          var dx = t.clientX - sx, dy = t.clientY - sy;
+          if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2) go(i + (dx < 0 ? 1 : -1));
+        }, { passive: true });
+        function onKey(e) {
+          if (!document.body.contains(root)) {
+            document.removeEventListener('keydown', onKey);
+            return;
+          }
+          if (e.key === 'ArrowRight') go(i + 1);
+          if (e.key === 'ArrowLeft') go(i - 1);
+        }
+        document.addEventListener('keydown', onKey);
+      }
+    },
+
+    /* ---------- 剧场目录 / 城市列表（报告卡片 3、4 的明细页） ---------- */
+    venues: {
+      label: '剧场目录',
+      data: true,
+      render: function () {
+        var list = dirRecords('venue');
+        var vN = tally(list, function (s) { return s.venue; }).length;
+        var byCity = {};
+        list.forEach(function (s) { (byCity[s.city] || (byCity[s.city] = [])).push(s); });
+        var cities = Object.keys(byCity).sort(function (a, b) {
+          return byCity[b].length - byCity[a].length || (a < b ? -1 : 1);
+        });
+        var body = cities.map(function (city) {
+          var cl = byCity[city], vmap = {};
+          cl.forEach(function (s) { (vmap[s.venue] || (vmap[s.venue] = [])).push(s); });
+          var venues = Object.keys(vmap).sort(function (a, b) {
+            return vmap[b].length - vmap[a].length || (a < b ? -1 : 1);
+          });
+          return '<div class="panel dir-panel"><div class="panel-head"><h2>' + esc(city) +
+            '<span class="count">' + cl.length + ' 场</span></h2>' +
+            '<em class="panel-sub">' + venues.length + ' 座剧场</em></div>' +
+            '<div class="dir-list">' + venues.map(function (v) {
+              var vl = vmap[v];
+              return dirRowHTML(v, vl.length, vl.map(ovRowHTML).join(''));
+            }).join('') + '</div></div>';
+        }).join('');
+        return dirHeadHTML('剧场目录', list.length + ' 场', cities.length + ' 座城市 · ' + vN + ' 座剧场') +
+          (body || '<div class="empty">没有符合条件的剧场记录</div>') +
+          '<p class="panel-note">口径：统计范围为舞台演艺与音乐现场，已取消 / 延期不计入。剧场默认展开，点名称可收起；超过 3 条时在卡片内上下滑动查看。</p>';
+      },
+      bind: function (root) { dirBindFilters(root); sizeDirShows(root); }
+    },
+
+    cities: {
+      label: '城市列表',
+      data: true,
+      render: function () {
+        var list = dirRecords('city');
+        var cityN = tally(list, function (s) { return s.city; }).length;
+        var byProv = {};
+        list.forEach(function (s) {
+          var p = (GEO.cityProv || {})[s.city] || '其他';
+          byProv[p] = byProv[p] || {};
+          (byProv[p][s.city] || (byProv[p][s.city] = [])).push(s);
+        });
+        var provs = Object.keys(byProv).sort(function (a, b) {
+          return dirProvCount(byProv[b]) - dirProvCount(byProv[a]) || (a < b ? -1 : 1);
+        });
+        var body = provs.map(function (p) {
+          var cmap = byProv[p];
+          var names = Object.keys(cmap).sort(function (a, b) {
+            return cmap[b].length - cmap[a].length || (a < b ? -1 : 1);
+          });
+          return '<div class="panel dir-panel"><div class="panel-head"><h2>' + esc(p) +
+            '<span class="count">' + dirProvCount(cmap) + ' 项</span></h2>' +
+            '<em class="panel-sub">' + names.length + ' 座城市</em></div>' +
+            '<div class="dir-list">' + names.map(function (c) {
+              return dirRowHTML(c, cmap[c].length, cmap[c].map(ovRowHTML).join(''), ' 项');
+            }).join('') + '</div></div>';
+        }).join('');
+        return dirHeadHTML('城市列表', list.length + ' 项工作', provs.length + ' 个省份 · ' + cityN + ' 座城市') +
+          (body || '<div class="empty">没有符合条件的城市记录</div>') +
+          '<p class="panel-note">口径：包含全部工作类型（演出、媒体、宣发、发行等），已取消 / 延期不计入。城市默认展开，点名称可收起；超过 3 条时在卡片内上下滑动查看。</p>';
+      },
+      bind: function (root) { dirBindFilters(root); sizeDirShows(root); }
+    }
+  };
+
+  /* 目录页（剧场 / 城市）的数据口径：只去取消延期，时间与剧目可选 */
+  function dirRecords(kind) {
+    return ACTUAL.filter(function (s) {
+      if (!inSelectedRange(s)) return false;
+      if (state.cities.length && state.cities.indexOf(s.city) < 0) return false;
+      if (state.types.length && state.types.indexOf(s.type_raw) < 0) return false;
+      if (state.dirWork && s.production !== state.dirWork) return false;
+      if (kind === 'venue') {
+        return !!s.venue && !!s.city && (s.category === '舞台演艺' || s.category === '音乐现场');
+      }
+      return !!s.city;
+    });
+  }
+  function dirProvCount(cmap) {
+    return Object.keys(cmap).reduce(function (a, c) { return a + cmap[c].length; }, 0);
+  }
+  function dirHeadHTML(title, count, sub) {
+    return '<a class="back" href="#/report">‹ 返回报告</a>' +
+      '<div class="dir-head"><h2>' + esc(title) + '</h2>' +
+      '<p class="dir-sub"><b>' + esc(count) + '</b><span>' + esc(sub) + '</span></p></div>' +
+      dirFilterBarHTML();
+  }
+  /* 目录页顶部：开始—结束年月；省 / 市、类型、剧目与重置同一行 */
+  function dirFilterBarHTML() {
+    function fbtn(id, label, on, active) {
+      return '<button id="' + id + '" class="f-citybtn' + (on ? ' is-on' : '') +
+        (active ? ' is-active' : '') + '" type="button"><span>' + esc(label) + '</span>' + POP_CARET + '</button>';
+    }
+    return '<div class="filters dir-filters">' +
+        filterRangeBarHTML() +
+        '<div class="filter-row">' +
+          fbtn('f-city', cityFilterLabel(), !!state.cities.length, !!state.cityPop) +
+          fbtn('f-type', typeFilterLabel(), !!state.types.length, !!state.typePop) +
+          fbtn('dir-work-btn', dirWorkLabel(), !!state.dirWork, !!state.dirWorkPop) +
+          '<button id="dir-reset" class="ghost" type="button">重置</button>' +
+        '</div><div class="f-chips" id="f-chips"></div>' +
+      '</div>' +
+      '<div class="city-pop' + (state.cityPop ? ' is-open' : '') + '" id="city-pop">' +
+        '<div class="cp-head"><b>按城市筛选 · 可多选</b><button type="button" class="cp-clear">清除</button></div>' +
+        '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div></div>' +
+      '<div class="city-pop' + (state.typePop ? ' is-open' : '') + '" id="type-pop">' +
+        '<div class="cp-head"><b>按类型筛选 · 可多选</b><button type="button" class="cp-clear">清除</button></div>' +
+        '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div></div>' +
+      '<div class="city-pop' + (state.dirWorkPop ? ' is-open' : '') + '" id="dir-work-pop">' +
+        '<div class="cp-head"><b>按剧目筛选</b><button type="button" class="cp-clear">清除</button></div>' +
+        '<div class="cp-body single"><ul class="cp-col cp-prov"></ul></div>' +
+      '</div>';
+  }
+  function dirWorkLabel() {
+    if (!state.dirWork) return '全部剧目';
+    var w = WORK_BY_ID[state.dirWork];
+    return w ? w.title : '全部剧目';
+  }
+  function dirWorkOptions() {
+    var c = {};
+    ACTUAL.forEach(function (s) {
+      if (!inSelectedRange(s)) return;
+      if (state.cities.length && state.cities.indexOf(s.city) < 0) return;
+      if (state.types.length && state.types.indexOf(s.type_raw) < 0) return;
+      if (!s.production || !WORK_BY_ID[s.production]) return;
+      if (s.category !== '舞台演艺' && s.category !== '音乐现场') return;
+      c[s.production] = (c[s.production] || 0) + 1;
+    });
+    var rows = Object.keys(c).sort(function (a, b) { return c[b] - c[a]; }).map(function (id) {
+      return { val: id, label: WORK_BY_ID[id].title, count: c[id] };
+    });
+    return [{ val: '', label: '全部剧目' }].concat(rows);
+  }
+  function dirBindFilters(root) {
+    var rp = mountFilterRange(root);
+    var cp = mountCityTypeFilters(root, false);
+    var wp = mountTwoLevel(root, {
+      btnSel: '#dir-work-btn', popId: 'dir-work-pop', flag: 'dirWorkPop', single: true,
+      leftAllLabel: '全部剧目',
+      getLefts: dirWorkOptions,
+      curLeft: function () { return state.dirWork; },
+      onLeft: function (v) { state.dirWork = v; state.limit = 60; },
+      onClear: function () { state.dirWork = ''; state.limit = 60; },
+      label: dirWorkLabel,
+      isOn: function () { return !!state.dirWork; }
+    });
+    var reset = root.querySelector('#dir-reset');
+    if (reset) reset.addEventListener('click', function () {
+      clearDateRange();
+      state.cities = []; state.types = [];
+      state.dirWork = ''; state.limit = 60;
+      state.fltFromPop = false; state.fltToPop = false;
+      state.cityPop = false; state.typePop = false; state.dirWorkPop = false;
+      if (rp) rp.sync();
+      if (cp) cp.sync();
+      if (wp) wp.sync();
+      refreshData();
+    });
+  }
+  function dirRowHTML(name, count, rowsHTML, unit) {
+    return '<details class="dir-row" open><summary>' +
+      '<span class="dir-name">' + esc(name) + '</span>' +
+      '<span class="dir-val">' + count + (unit || ' 场') + '</span><i class="dir-plus" aria-hidden="true"></i></summary>' +
+      '<div class="ov-list dir-shows">' + rowsHTML + '</div></details>';
+  }
+
+  /* 总览 / 目录页共用：与总报告相同的开始、结束年月筛选 */
+  function filterRangeBarHTML() {
+    var from = state.fromY ? state.fromY + '-' + (state.fromM || '01') : '';
+    var to = state.toY ? state.toY + '-' + (state.toM || '12') : '';
+    function btn(id, flag, text, on) {
+      return '<button id="' + id + '" class="f-citybtn' + (on ? ' is-on' : '') +
+        (state[flag] ? ' is-active' : '') + '" type="button">' +
+        '<span>' + esc(text) + '</span>' + POP_CARET + '</button>';
+    }
+    function pop(id, flag, title) {
+      return '<div class="city-pop' + (state[flag] ? ' is-open' : '') + '" id="' + id + '">' +
+        '<div class="cp-head"><b>' + esc(title) + '</b><button type="button" class="cp-clear">清除</button></div>' +
+        '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div></div>';
+    }
+    return '<div class="range-bar filter-range">' +
+        '<div class="rb-grp"><span class="rb-label">开始</span><div class="rb-ctl">' +
+          btn('flt-from', 'fltFromPop', ymText(state.fromY, state.fromM, '01'), !!state.fromY) +
+        '</div></div><span class="rb-dash">–</span>' +
+        '<div class="rb-grp"><span class="rb-label">结束</span><div class="rb-ctl">' +
+          btn('flt-to', 'fltToPop', ymText(state.toY, state.toM, '12'), !!state.toY) +
+        '</div></div>' +
+        '<div class="rb-acts">' +
+          '<button type="button" class="ghost sm' + (from === '2020-07' && !to ? ' is-on' : '') + '" data-flt-range="2020-07">2020-07 起</button>' +
+          '<button type="button" class="ghost sm" id="flt-range-all" data-flt-range=""' + (from || to ? '' : ' style="display:none"') + '>全部</button>' +
+        '</div></div>' +
+      pop('flt-range-pop', 'fltFromPop', '开始年月：先选年份，再选月份') +
+      pop('flt-range2-pop', 'fltToPop', '结束年月：先选年份，再选月份');
+  }
+  function mountFilterRange(root) {
+    if (!root.querySelector('#flt-from')) return null;
+    var years = tally(SHOWS, function (s) { return String(s.date || '').slice(0, 4); })
+      .map(function (r) { return { val: r.k, label: r.k + ' 年', count: r.v }; })
+      .sort(function (a, b) { return a.val < b.val ? 1 : -1; });
+    function months(year) {
+      var counts = {};
+      SHOWS.forEach(function (s) {
+        var d = String(s.date || '');
+        if (year && d.slice(0, 4) !== year) return;
+        var m = d.slice(5, 7);
+        if (m) counts[m] = (counts[m] || 0) + 1;
+      });
+      return Object.keys(counts).sort().map(function (m) {
+        return { val: m, label: m + ' 月', count: counts[m] };
+      });
+    }
+    function updateQuick() {
+      var from = state.fromY ? state.fromY + '-' + (state.fromM || '01') : '';
+      var to = state.toY ? state.toY + '-' + (state.toM || '12') : '';
+      root.querySelectorAll('[data-flt-range]').forEach(function (b) {
+        var v = b.getAttribute('data-flt-range');
+        if (v) b.classList.toggle('is-on', v === '2020-07' && from === v && !to);
+        else b.style.display = (from || to) ? '' : 'none';
+      });
+    }
+    var fromPicker = mountTwoLevel(root, {
+      btnSel: '#flt-from', popId: 'flt-range-pop', flag: 'fltFromPop',
+      leftAllLabel: '全部年份', rightAllLabel: '全年',
+      getLefts: function () { return years; }, getRights: months,
+      curLeft: function () { return state.fromY; }, curRight: function () { return state.fromM; },
+      onLeft: function (v) { state.fromY = v; state.fromM = ''; state.limit = 60; updateQuick(); },
+      onRight: function (v) { state.fromM = v; state.limit = 60; updateQuick(); },
+      onClear: function () { state.fromY = ''; state.fromM = ''; state.limit = 60; updateQuick(); },
+      label: function () { return ymText(state.fromY, state.fromM, '01'); },
+      isOn: function () { return !!state.fromY; }
+    });
+    var toPicker = mountTwoLevel(root, {
+      btnSel: '#flt-to', popId: 'flt-range2-pop', flag: 'fltToPop',
+      leftAllLabel: '全部年份', rightAllLabel: '全年',
+      getLefts: function () { return years; }, getRights: months,
+      curLeft: function () { return state.toY; }, curRight: function () { return state.toM; },
+      onLeft: function (v) { state.toY = v; state.toM = ''; state.limit = 60; updateQuick(); },
+      onRight: function (v) { state.toM = v; state.limit = 60; updateQuick(); },
+      onClear: function () { state.toY = ''; state.toM = ''; state.limit = 60; updateQuick(); },
+      label: function () { return ymText(state.toY, state.toM, '12'); },
+      isOn: function () { return !!state.toY; }
+    });
+    function sync() {
+      if (fromPicker) fromPicker.sync();
+      if (toPicker) toPicker.sync();
+      updateQuick();
+    }
+    root.querySelectorAll('[data-flt-range]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var v = b.getAttribute('data-flt-range');
+        if (!v) clearDateRange();
+        else {
+          state.fromY = v.slice(0, 4); state.fromM = v.slice(5, 7);
+          state.toY = ''; state.toM = '';
+        }
+        state.limit = 60;
+        state.fltFromPop = false; state.fltToPop = false;
+        sync();
+        refreshData();
+      });
+    });
+    sync();
+    return { sync: sync };
+  }
+
+  /* 默认展开；超过 3 条时把可视高度限制为前三条，余下在卡片内滚动 */
+  function sizeDirShows(root) {
+    root.querySelectorAll('.dir-shows').forEach(function (box) {
+      if (!box.offsetHeight) return;
+      box.style.maxHeight = '';
+      box.classList.remove('is-scroll');
+      var rows = box.children;
+      if (rows.length <= 3) return;
+      var h = 0;
+      for (var i = 0; i < 3; i++) h += rows[i].offsetHeight;
+      if (!h) return;
+      box.style.maxHeight = (h + 1) + 'px';
+      box.classList.add('is-scroll');
+    });
+    if (!window.__dirShowResize) {
+      window.__dirShowResize = debounce(function () {
+        var page = document.getElementById('page');
+        if (page) sizeDirShows(page);
+      }, 120);
+      window.addEventListener('resize', window.__dirShowResize);
+    }
+  }
+
+  /* 路由兜底：即使本地版式没有这两页，卡片链接也能打开 */
+  var DIR_PAGES = {
+    venues: { id: 'venues', label: '剧场目录', hidden: true, modules: [{ type: 'venues', settings: {} }] },
+    cities: { id: 'cities', label: '城市列表', hidden: true, modules: [{ type: 'cities', settings: {} }] },
+    annual: { id: 'annual', label: '年终总结', hidden: true, modules: [{ type: 'annual', settings: {} }] }
+  };
+
+  /* ================= 作品卡片 / 详情 ================= */
+  function workKindClass(w) {
+    if (w.kind === 'screen') return 'k-screen';
+    if (w.kind === 'concert') return 'k-concert';
+    return 'k-stage';
+  }
+  function matchWorkFilter(w) {
+    var f = state.workFilter;
+    if (f === 'all') return true;
+    if (f === 'stage') return w.kind === 'stage';
+    if (f === 'concert') return w.category === '音乐现场';
+    if (f === 'program') return w.category === '文娱盛典';
+    if (f === 'screen') return w.kind === 'screen';
+    if (f === 'musical') return w.typeLabel === '音乐剧';
+    if (f === 'play') return w.typeLabel === '话剧';
+    return true;
+  }
+  function workTypeText(w) {
+    return w.typeLabel;
+  }
+  function workStart(w) {
+    return w.premiere || WORK_START[w.id] || (w.year ? w.year + '-01-01' : '0000-01-01');
+  }
+  function workYear(w) {
+    var st = PST[w.id];
+    var years = st ? Object.keys(st.allYears || {}).sort() : [];
+    if (!years.length) return w.year ? String(w.year) : (w.premiere ? w.premiere.slice(0, 4) : '');
+    var ranges = [], start = years[0], prev = start;
+    for (var i = 1; i <= years.length; i++) {
+      var y = years[i];
+      if (y && Number(y) === Number(prev) + 1) { prev = y; continue; }
+      ranges.push(start === prev ? start : start + '-' + prev);
+      if (y) { start = y; prev = y; }
+    }
+    return ranges.join('，');
+  }
+  /* 封面统一用 <img loading="lazy">：CSS 背景图不会懒加载，列表 43 张会一次性全部下载 */
+  function posterImgHTML(src, alt) {
+    return '<img src="' + esc(imgUrl(src)) + '" alt="' + esc(alt) + '" loading="lazy" ' +
+      'onerror="this.remove()">';
+  }
+  /* 卡片封面：cover-<slot>.webp 优先，文件不存在就退到该槽位原图的 .t 缩略图 */
+  function coverImgHTML(w, slot) {
+    var cover = 'works/' + w.id + '/cover-' + slot + '.webp';
+    var base = slot === 'poster' ? (w.poster || '') : ((w.photos && w.photos[0]) || '');
+    var fb = base ? imgUrl(base, { thumb: true }) : '';
+    return '<img src="' + esc(imgUrl(cover)) + '" alt="" loading="lazy" decoding="async"' +
+      (fb ? ' data-fb="' + esc(fb) + '"' : '') +
+      ' onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.removeAttribute(\'data-fb\')}else{this.remove()}">';
+  }
+  function posterHTML(w, big) {
+    var cls = 'poster ' + workKindClass(w) + (big ? ' big' : '');
+    var photo = w.photos && w.photos[0];
+
+    if (big) {
+      var hero = w.poster || photo;
+      if (!hero) {
+        return '<span class="' + cls + ' no-img" role="img" aria-label="' + esc(w.title) + ' 海报与定妆照待补"></span>';
+      }
+      return '<span class="' + cls + ' has-img">' +
+        '<a class="poster-zoom" href="' + esc(imgUrl(hero)) + '" target="_blank" rel="noopener">' +
+        '<img src="' + esc(imgUrl(hero)) + '" alt="' + esc(w.title) + '" loading="lazy" onerror="this.remove()">' +
+        '</a></span>';
+    }
+
+    if (w.poster && photo) {
+      return '<span class="' + cls + ' is-pair" role="img" aria-label="' + esc(w.title) + ' 海报与定妆照">' +
+        '<span class="poster-part">' + coverImgHTML(w, 'poster') + '</span>' +
+        '<span class="poster-part">' + coverImgHTML(w, 'still') + '</span>' +
+      '</span>';
+    }
+    var image = w.poster || photo;
+    if (image) {
+      var imageLabel = w.poster ? '海报' : '定妆照';
+      return '<span class="' + cls + ' is-pair has-img" role="img" aria-label="' + esc(w.title) + ' ' + imageLabel + '">' +
+        coverImgHTML(w, w.poster ? 'poster' : 'still') + '</span>';
+    }
+    return '<span class="' + cls + ' no-img" role="img" aria-label="' + esc(w.title) + ' 海报与定妆照待补"></span>';
+  }
+  function workCardHTML(w) {
+    var st = PST[w.id] || { count: 0, future: 0 };
+    var countText = st.count ? st.count + ' 场'
+      : (st.future ? '已公布 ' + st.future + ' 场' : '');
+    return '<a class="work-card" href="#/works/' + esc(w.id) + '">' +
+      posterHTML(w) +
+      '<span class="work-body"><b>' + esc(w.title) + '</b>' +
+        '<i>' + esc(w.roles && w.roles.length ? '饰 ' + w.roles.join(' / ') : '—') + '</i>' +
+        '<span class="work-meta">' + esc(workYear(w) || '年份待补') +
+          (countText ? ' · ' + countText : '') + '</span>' +
+      '</span>' +
+    '</a>';
+  }
+
+  function workDetailHTML(w) {
+    var st = PST[w.id] || { count: 0, future: 0, first: '', last: '', cities: {}, venues: {}, years: {} };
+    var cityN = Object.keys(st.cities).length;
+    var venueN = Object.keys(st.venues).length;
+    var shows = ACTUAL_STAGE.filter(function (s) { return s.production === w.id; })
+      .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    var performedShows = shows.filter(function (s) { return s.date <= TODAY; });
+    var futureN = shows.length - performedShows.length;
+    var firstAll = shows.length ? shows[shows.length - 1].date : '';
+    var lastAll = shows.length ? shows[0].date : '';
+    var byYear = groupByYear(shows);
+    var years = Object.keys(byYear).sort().reverse();
+    var workMediaAll = MEDIA.filter(function (s) { return s.production === w.id; });
+    /* 电影路演从「相关媒体 / 活动」拆出，单独成模块（表格格式同城市与剧场） */
+    var roadshows = workMediaAll.filter(function (s) { return s.type_raw === '电影路演'; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+    var workMedia = workMediaAll.filter(function (s) { return s.type_raw !== '电影路演'; });
+    var intro = w.intro || '剧情简介、主创信息与剧照整理中。当前页面先按演出记录汇总，作品元数据以百科 / 官方信息为准，后续补充。';
+    var isScreen = w.kind === 'screen';
+    var rolesText = w.roles && w.roles.length ? w.roles.join(' / ') : '待补';
+
+    var recordHTML = '';
+    var seqN = 0;
+    /* 序号 = 该作品的第 N 场（按时间正序编号，列表仍新的在上）；
+       首演（第 1 场）、50/100/150/200 等整数场、以及 174 场（叶麒圣谐音）高亮 */
+    var workSeq = {};
+    shows.slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; })
+      .forEach(function (s, i) { workSeq[s.id] = i + 1; });
+    function isKeyShow(n) { return n === 1 || n === 174 || n % 50 === 0; }
+    if (shows.length) {
+      var recSub = [];
+      if (cityN) recSub.push('共 ' + cityN + ' 座城市');
+      if (venueN) recSub.push(venueN + ' 个场馆');
+      if (futureN) recSub.push('其中 ' + futureN + ' 场尚未演出');
+      recSub.push('序号为该作品第 N 场，绿色为第 1 场与 50 / 100 / 150 / 200 … 及 174 场');
+      recordHTML = '<div class="panel"><div class="panel-head"><h2>演出记录<span class="count">' + shows.length + '</span></h2>' +
+        '<em class="panel-sub">' + recSub.join(' · ') + '</em></div>' +
+        '<div class="year-details">' + years.map(function (y, i) {
+          return '<details class="year-det"' + (i === 0 ? ' open' : '') + '>' +
+            '<summary><b>' + y + '</b><span>' + byYear[y].length + ' 场</span></summary>' +
+            /* 与「总览」一致的行结构：日期 / 标题+角色 / 城市·剧场 / 右侧标签，最左侧加序号 */
+            byYear[y].map(function (s) {
+              var n = workSeq[s.id] || 0;
+              return '<div class="rec-line"><span class="rec-no' + (isKeyShow(n) ? ' is-key' : '') + '">' + n + '</span>' +
+                ovRowHTML(s) + '</div>';
+            }).join('') + '</details>';
+        }).join('') + '</div></div>';
+    } else {
+      recordHTML = '<div class="panel"><h2>演出记录</h2><p class="panel-note">演出记录中暂未收录该作品的舞台场次。' +
+        (isScreen ? '影视作品的年份、类型与角色按百度百科整理。' : '') + '</p></div>';
+    }
+
+    var kpis = isScreen
+      ? kpiHTML(workYear(w) || '—', '年份') + kpiHTML(w.typeLabel, '类型', '百度百科')
+      : (st.count || futureN
+          ? kpiHTML(st.count, '场已演' + (futureN ? ' · ' + futureN + ' 场待演' : '')) +
+            kpiHTML(cityN, '座城市') +
+            kpiHTML(venueN, '个场馆') +
+            kpiHTML(workYear(w) || '—', '演出年份')
+          : kpiHTML(0, '场已演', '尚无已演出场次') +
+            kpiHTML(0, '场待演', '暂无已公布排期') +
+            kpiHTML(workYear(w) || '—', '演出年份'));
+
+    var metaRows = isScreen
+      ? [['类型', workTypeText(w)], ['年份', workYear(w) || '待补'], ['角色', rolesText]]
+      : [['类型', workTypeText(w)], ['记录首场', firstAll || w.premiere || '待补'],
+         ['记录末场', lastAll || '—'], ['角色', rolesText]];
+
+    var placesHTML = '';
+    /* 城市与剧场含已公布待演场次（场次列 = 已演 + 待演） */
+    if (!isScreen && shows.length) {
+      var cityRows = tally(shows, function (s) { return s.city; });
+      var venueN2 = Object.keys(distinct(shows.map(function (s) { return s.venue; }))).length;
+      var byCity = {};
+      shows.forEach(function (s) {
+        var c = s.city || '待补';
+        (byCity[c] = byCity[c] || []).push(s);
+      });
+      var tableRows = '';
+      var workRounds = (ROUNDS[w.id] || {}).tours || [];
+      Object.keys(byCity).sort(function (a, b) { return byCity[b].length - byCity[a].length; })
+        .forEach(function (city) {
+          var arr = byCity[city].slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+          /* 优先用 saoju 的真实轮次名；该城市没有任何匹配时回退到按日期划分 */
+          var res = workRounds.length ? assignRounds(arr, workRounds) : { groups: [], rest: arr };
+          var parts = res.groups.length
+            ? res.groups.slice().sort(function (a, b) { return a.list[0].date < b.list[0].date ? -1 : 1; })
+            : splitRounds(res.rest.length ? res.rest : arr).map(function (r, i) {
+                return { name: '第 ' + (i + 1) + ' 轮', list: r };
+              });
+          parts = applyRoundFix(w.id, city, parts).sort(function (a, b) {
+            return a.list[0].date < b.list[0].date ? -1 : 1;
+          });
+          if (parts.length <= 1) {
+            var one = parts[0] ? parts[0].list : arr;
+            var nmLabel = parts.length ? roundLabel(city, parts[0].name) : '';
+            tableRows += '<tr><td><b>' + esc(city) + '</b>' +
+                (nmLabel && nmLabel !== city ? '<em class="rn">' + roundNameHTML(city, parts[0].name) + '</em>' : '') + '</td>' +
+              '<td>' + rangeLinesHTML(one) + '</td>' +
+              '<td>' + venueLinesHTML(one) + '</td><td>' + one.length + ' 场</td></tr>';
+          } else {
+            tableRows += '<tr class="city-sum"><td>' + esc(city) + '</td>' +
+              '<td colspan="2" class="cs-blank"></td><td>' + arr.length + ' 场</td></tr>';
+            parts.forEach(function (p) {
+              tableRows += '<tr class="city-round"><td>' + roundNameHTML(city, p.name) + '</td>' +
+                '<td>' + rangeLinesHTML(p.list) + '</td>' +
+                '<td>' + venueLinesHTML(p.list) + '</td>' +
+                '<td>' + p.list.length + ' 场</td></tr>';
+            });
+          }
+        });
+      var rowN = (tableRows.match(/<tr/g) || []).length;
+      var scrollable = rowN > 7;
+      placesHTML = '<div class="panel"><div class="panel-head"><h2>城市与剧场</h2>' +
+        '<em class="panel-sub">' + cityRows.length + ' 座城市 · ' + venueN2 + ' 个剧场</em></div>' +
+        '<div class="place-scroll' + (scrollable ? ' is-scroll' : '') + '"' + (scrollable ? ' data-rows="7"' : '') + '>' +
+        '<table class="place-table"><thead><tr><th>城市</th><th>日期</th><th>剧院</th><th>场次</th></tr></thead>' +
+        '<tbody>' + tableRows + '</tbody></table></div></div>';
+    }
+
+    var heroSrc = w.poster || ((w.photos && w.photos[0]) || '');
+    var galleryItems = (w.photos || []).filter(function (src) { return src !== heroSrc; });
+    var gallery = galleryItems.length
+      ? '<div class="panel photo-panel"><div class="panel-head"><h2>图集<span class="count">' + galleryItems.length + '</span></h2></div><div class="photo-scroll">' +
+        galleryItems.map(function (src) {
+          return '<a class="photo" href="' + esc(imgUrl(src)) + '" target="_blank" rel="noopener">' +
+            '<img src="' + esc(imgUrl(src, { thumb: true })) + '" alt="' + esc(w.title) + ' 图集" loading="lazy" ' +
+            'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'"></a>';
+        }).join('') + '</div></div>'
+      : '';
+
+    return '' +
+      '<a class="back" href="#/works">‹ 返回作品列表</a>' +
+      '<div class="work-hero">' +
+        posterHTML(w, true) +
+        '<div class="work-hero-info">' +
+          '<p class="eyebrow">' + esc(workTypeText(w)) + (workYear(w) ? ' · ' + esc(workYear(w)) : '') + '</p>' +
+          '<h2>' + esc(w.title) + '</h2>' +
+          '<p class="work-role">' + (w.roles && w.roles.length ? '饰 ' + esc(rolesText) : '角色信息待补') + '</p>' +
+          '<p class="work-intro">' + esc(intro) + '</p>' +
+        '</div>' +
+      '</div>' +
+      gallery +
+      '<div class="kpis work-kpis">' + kpis + '</div>' +
+      '<div class="panel"><h2>作品信息</h2><div class="meta-grid">' +
+        metaRows.map(function (r) {
+          return '<div><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>';
+        }).join('') +
+      '</div>' +
+      (isScreen ? '<p class="panel-note">影视信息按百度百科整理；本页只记录舞台演出，因此不统计场次与城市。</p>'
+        : '<p class="panel-note">首演口径：取该作品记录中最早的实际演出场次，可能包含预演 / 试演；官方首演日期如有不同，以官方为准。「场已演」只计已演出日期；城市与剧场包含已公布的待演场次。</p>') +
+      '</div>' +
+      placesHTML +
+      roadshowPanelHTML(roadshows) +
+      mediaPanelHTML(workMedia, '相关媒体 / 活动', '与本作品关联的专访 · 采访 · 奖项 · 宣发') +
+      linksPanelHTML(w.links, '外部链接', '官方物料 · 平台条目') +
+      recordHTML;
+  }
+
+  /* 通用：外部链接面板（作品 / 单条记录都可挂，数据为空时不渲染） */
+  function linksPanelHTML(list, title, sub) {
+    if (!list || !list.length) return '';
+    return '<div class="panel"><div class="panel-head"><h2>' + esc(title) +
+      '<span class="count">' + list.length + '</span></h2>' +
+      (sub ? '<em class="panel-sub">' + esc(sub) + '</em>' : '') + '</div>' +
+      '<div class="link-list">' + list.map(function (l) {
+        return '<a class="link-row" href="' + esc(l.url) + '" target="_blank" rel="noopener">' +
+          '<span class="lk-label">' + esc(l.label || l.platform || '链接') + '</span>' +
+          (l.note ? '<em class="lk-note">' + esc(l.note) + '</em>' : '') +
+          '<span class="lk-go">↗</span></a>';
+      }).join('') + '</div></div>';
+  }
+  /* 通用：图片面板（单条工作的现场照 / 官方图，数据为空时不渲染） */
+  function photosPanelHTML(list, title, alt) {
+    if (!list || !list.length) return '';
+    return '<div class="panel photo-panel"><div class="panel-head"><h2>' + esc(title) +
+      '<span class="count">' + list.length + '</span></h2>' +
+      '<em class="panel-sub">点击查看大图</em></div><div class="photo-grid">' +
+      list.map(function (src) {
+        return '<a class="photo" href="' + esc(imgUrl(src)) + '" target="_blank" rel="noopener">' +
+          '<img src="' + esc(imgUrl(src, { thumb: true })) + '" alt="' + esc(alt || title) + '" loading="lazy" ' +
+          'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'"></a>';
+      }).join('') + '</div></div>';
+  }
+
+  /* 电影路演：按城市分组，表格列与「城市与剧场」一致（城市 / 日期 / 影院 / 场次） */
+  function roadshowPanelHTML(list) {
+    if (!list.length) return '';
+    var byCity = {};
+    list.forEach(function (s) {
+      var c = s.city || '待补';
+      (byCity[c] = byCity[c] || []).push(s);
+    });
+    var cities = Object.keys(byCity).sort(function (a, b) { return byCity[b].length - byCity[a].length; });
+    var venueN = Object.keys(distinct(list.map(function (s) { return s.venue; }))).length;
+    var rows = cities.map(function (city) {
+      var arr = byCity[city].slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+      return '<tr><td><b>' + esc(city) + '</b></td>' +
+        '<td>' + rangeLinesHTML(arr) + '</td>' +
+        '<td>' + venueLinesHTML(arr) + '</td><td>' + arr.length + ' 场</td></tr>';
+    }).join('');
+    var scrollable = cities.length > 7;
+    return '<div class="panel"><div class="panel-head"><h2>电影路演<span class="count">' + list.length + '</span></h2>' +
+      '<em class="panel-sub">' + cities.length + ' 座城市 · ' + venueN + ' 家影院</em></div>' +
+      '<div class="place-scroll' + (scrollable ? ' is-scroll' : '') + '"' + (scrollable ? ' data-rows="7"' : '') + '>' +
+      '<table class="place-table"><thead><tr><th>城市</th><th>日期</th><th>影院</th><th>场次</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div></div>';
+  }
+
+  /* ================= 总览行 ================= */
+  /* 19:30 是常规开演时间，其余时间高亮提醒 */
+  function isSpecialTime(t) { return !!t && t !== '19:30'; }
+  function timeHTML(t, cls) {
+    if (!t) return '';
+    return '<span class="' + (cls || '') + (isSpecialTime(t) ? ' t-special' : '') + '">' + esc(t) + '</span>';
+  }
+
+  function ovRowHTML(s) {
+    var work = s.production && WORK_BY_ID[s.production];
+    var typeT = typeTag(s);
+    var rest = specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); });
+    var st = statusTag(s);
+    if (st) rest.push(st);
+    var fut = futureTagHTML(s);
+    if (fut) rest.push(fut);
+    return '<a class="ov-row' + (noShow(s) ? ' is-off' : '') + '" href="' + recordHref(s) + '">' +
+      '<span class="ov-date"><b>' + esc(mdOf(s.date)) + '</b>' +
+        (s.time ? '<i class="ov-time' + (isSpecialTime(s.time) ? ' t-special' : '') + '">' + esc(s.time) + '</i>' : '') +
+        (weekShort(s.date) ? '<i class="ov-week">' + esc(weekShort(s.date)) +
+          (dayMark(s.date) ? '<span class="hd">' + esc(dayMark(s.date)) + '</span>' : '') + '</i>' : '') +
+        '<em class="ov-year">' + esc(s.date.slice(0, 4)) + '</em>' +
+      '</span>' +
+      '<span class="ov-main"><span class="ov-line"><b class="ov-title' + (noShow(s) ? ' is-strike' : '') + '">' + esc(recTitle(s)) + '</b>' +
+        (s.role ? '<em class="ov-role">饰 ' + esc(roleDisplay(s)) + '</em>' : '') + '</span>' +
+        '<span class="ov-sub">' + esc([s.city, s.venue].filter(Boolean).join(' · ') || '—') + '</span>' +
+      '</span>' +
+      '<span class="ov-side"><span class="ov-tagwrap">' +
+        (typeT ? '<span class="ov-type">' + typeT + '</span>' : '') +
+        (rest.length ? '<span class="ov-rest">' + rest.join('') + '</span>' : '') +
+      '</span><span class="ov-go">›</span></span>' +
+    '</a>';
+  }
+
+  /* ================= 日历实现 ================= */
+  function initCalMonth() {
+    var next = ACTUAL.filter(function (s) { return s.date >= TODAY; })[0];
+    var base = next ? toDate(next.date) : (SHOWS.length ? toDate(SHOWS[SHOWS.length - 1].date) : new Date());
+    state.calYear = base.getFullYear();
+    state.calMonth = base.getMonth() + 1;
+  }
+  function calList() {
+    var key = state.calYear + '-' + pad2(state.calMonth);
+    /* 日历收录所有有日期的工作：演出 + 音乐现场 / 发行 / 媒体 / 活动 / 刊物等 */
+    return SHOWS.filter(function (s) {
+      return String(s.date || '').slice(0, 7) === key;
+    }).sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      var ta = a.time || '', tb = b.time || '';
+      return ta < tb ? -1 : ta > tb ? 1 : 0;
+    });
+  }
+  function typeDot(s) {
+    if (!isActualShow(s)) return 'off';
+    return CAT_DOT[s.category] || 'other';
+  }
+  /* 日历格子里的迷你海报：舞台演出用作品海报；晚会 / 活动等只有在该条记录补了照片（photo）后才显示图，
+     否则不借用作品海报，直接显示文字 */
+  function calChip(s) {
+    var work = s.production && WORK_BY_ID[s.production];
+    var label = shortTitle(recTitle(s));
+    var poster = s.photo || (s.category === '舞台演艺' ? (work && work.poster) : '');
+    return '<span class="ev-poster ' + typeDot(s) + (poster ? ' has-img' : '') + '"' +
+      (poster ? ' style="background-image:url(' + esc(imgUrl(poster)) + ')"' : '') + '>' +
+      '<em>' + esc(label.slice(0, 6)) + '</em>' +
+      (s.time ? '<i class="' + (isSpecialTime(s.time) ? 't-special' : '') + '">' + esc(s.time) + '</i>' : '') +
+    '</span>';
+  }
+  function calGridHTML(list) {
+    var first = new Date(state.calYear, state.calMonth - 1, 1);
+    /* 周一为一周第一天：周日(0) → 第 6 格 */
+    var startPad = (first.getDay() + 6) % 7;
+    var days = new Date(state.calYear, state.calMonth, 0).getDate();
+    var bucket = {};
+    list.forEach(function (s) {
+      var d = String(s.date).slice(8, 10);
+      (bucket[d] || (bucket[d] = [])).push(s);
+    });
+    var todayKey = TODAY;
+    var html = '', i;
+    for (i = 0; i < startPad; i++) html += '<div class="cal-cell is-blank"></div>';
+    for (i = 1; i <= days; i++) {
+      var dd = pad2(i);
+      var key = state.calYear + '-' + pad2(state.calMonth) + '-' + dd;
+      var arr = bucket[dd] || [];
+      var off = arr.length && arr.every(function (s) { return !isActualShow(s); });
+      var flag = dayFlag(key);
+      var cls = 'cal-cell' + (arr.length ? ' has' : '') + (off ? ' is-off' : '') +
+        (flag === 'weekend' ? ' is-weekend' : '') + (flag === 'holiday' ? ' is-holiday' : '') +
+        (flag === 'workday' ? ' is-workday' : '') +
+        (key === todayKey ? ' is-today' : '') + (dd === state.calDay ? ' is-selected' : '');
+      var chips = arr.slice(0, 2).map(calChip).join('');
+      var dots = arr.slice(0, 4).map(function (s) {
+        return '<i class="dot ' + typeDot(s) + '"></i>';
+      }).join('');
+      html += '<button type="button" class="' + cls + '" data-day="' + dd + '">' +
+        '<span class="cal-dh"><b class="d">' + i + '</b>' +
+          (flag === 'holiday' ? '<i class="flag xiu">休</i>' : '') +
+          (flag === 'workday' ? '<i class="flag ban">班</i>' : '') +
+        '</span>' +
+        (arr.length > 1 ? '<em class="cnt">' + arr.length + '</em>' : '') +
+        (arr.length ? '<span class="cal-chips">' + chips + (arr.length > 2 ? '<span class="more">+' + (arr.length - 2) + '</span>' : '') + '</span>' +
+          '<span class="cal-dots">' + dots + (arr.length > 4 ? '<em>' + arr.length + '</em>' : '') + '</span>' : '') +
+      '</button>';
+    }
+    return html;
+  }
+
+  /* 双休 / 法定节假日 / 调休补班 */
+  function dayFlag(key) {
+    var h = (SITE.holidays || {})[key.slice(0, 4)];
+    if (h) {
+      if ((h.work || []).indexOf(key) >= 0) return 'workday';
+      if ((h.off || []).indexOf(key) >= 0) return 'holiday';
+    }
+    var wd = new Date(key + 'T00:00:00').getDay();
+    return (wd === 0 || wd === 6) ? 'weekend' : '';
+  }
+
+  function calDayListHTML(monthList) {
+    if (state.calMode === 'day' && state.calDay) return calDayHTML(monthList);
+    return calMonthListHTML(monthList);
+  }
+
+  /* 本月全部：按日期分组列出当月演出 */
+  function calMonthListHTML(monthList) {
+    if (!monthList.length) return '<p class="cal-empty">本月没有收录的工作记录。</p>';
+    var byDay = {};
+    monthList.forEach(function (s) { (byDay[s.date] || (byDay[s.date] = [])).push(s); });
+    var dates = Object.keys(byDay).sort();
+    return '<h3>' + state.calYear + ' 年 ' + state.calMonth + ' 月 · ' + monthList.length +
+      ' 项工作</h3>' +
+      dates.map(function (d) {
+        return '<div class="cal-day-group">' +
+          '<h4>' + esc(fmtDate(d)) + ' ' + esc(weekdayTagged(d)) + ' · ' + byDay[d].length + ' 项工作</h4>' +
+          byDay[d].map(dayCardHTML).join('') + '</div>';
+      }).join('');
+  }
+
+  function calDayHTML(monthList) {
+    if (!state.calDay) return '';
+    var date = state.calYear + '-' + pad2(state.calMonth) + '-' + state.calDay;
+    var rows = monthList.filter(function (s) { return String(s.date).slice(8, 10) === state.calDay; });
+    if (!rows.length) {
+      return '<h3>' + esc(fmtDate(date)) + ' ' + esc(weekdayTagged(date)) + '</h3>' +
+        '<p class="cal-empty">当日没有收录的工作记录。</p>';
+    }
+    return '<h3>' + esc(fmtDate(date)) + ' ' + esc(weekdayTagged(date)) + ' · ' + rows.length + ' 项工作</h3>' +
+      rows.map(dayCardHTML).join('');
+  }
+
+  function dayCardHTML(s) {
+    var work = s.production && WORK_BY_ID[s.production];
+    var n = diffDays(TODAY, s.date);
+    var actual = isActualShow(s);
+    var countdown = actual ? (n > 0 ? '<span class="cd">' + n + ' 天后</span>' : n === 0 ? '<span class="cd">今天</span>' : '') : '';
+    var future = n >= 0;
+    var placeText = [s.city, s.venue].filter(Boolean).join(' · ');
+    var metaHTML = (placeText ? esc(placeText) : '') +
+      (s.role ? (placeText ? ' · ' : '') + '饰 ' + esc(roleDisplay(s)) : '');
+    return '<article class="day-card' + (isActualShow(s) ? '' : ' is-off') + '" data-href="' + recordHref(s) + '">' +
+      '<div class="dc-head">' +
+        (s.time ? '<span class="dc-time">' + timeHTML(s.time) + '</span>' : '') +
+        '<a class="dc-title" href="' + recordHref(s) + '">' + esc(recTitle(s)) + '</a>' +
+        countdown +
+      '</div>' +
+      (metaHTML ? '<div class="dc-meta">' + metaHTML + '</div>' : '') +
+      '<div class="dc-tags">' + typeTag(s) +
+        specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }).join('') +
+        statusTag(s) + '</div>' +
+      (s.cast && s.cast.length ? '<div class="dc-cast"><span>同场</span>' +
+        esc(s.cast.slice(0, 12).join('、')) + (s.cast.length > 12 ? ' 等' : '') + '</div>' : '') +
+      (s.change_note ? '<div class="dc-note">变更说明：' + esc(s.change_note) + '</div>' : '') +
+      '<div class="dc-actions">' +
+        (!isActualShow(s) ? '<span class="ticket">' + esc(STATUS_LABEL[s.status] || '已取消') + '</span>' : '') +
+      '</div>' +
+    '</article>';
+  }
+
+  /* ================= 报告实现 ================= */
+  function annualReport(list) {
+    var y = state.reportYear;
+    var titles = tally(list, function (s) { return s.production && WORK_BY_ID[s.production] ? WORK_BY_ID[s.production].title : s.title; });
+    var cities = tally(list, function (s) { return s.city; });
+    var costars = tallyCast(list);
+    var futureN = list.filter(function (s) { return s.date > TODAY; }).length;
+    var months = [];
+    for (var m = 1; m <= 12; m++) months.push({ k: m + ' 月', v: list.filter(function (s) { return +s.date.slice(5, 7) === m; }).length });
+    var others = ACTUAL_STAGE.filter(function (s) {
+      return s.date.slice(0, 4) === y && s.type !== 'musical';
+    }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    var online = SHOWS.filter(function (s) {
+      return isActualShow(s) && !isStage(s) && s.category === '音乐发行' &&
+        s.date.slice(0, 4) === y && s.date <= TODAY;
+    }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    /* 顶部卡片：统一口径——舞台演艺 + 音乐现场（音乐现场不含彩蛋、声音出演） */
+    var base = ACTUAL.filter(function (s) {
+      return String(s.date || '').slice(0, 4) === y && scopeMatch(s, 'stage');
+    });
+    var cStage = base.length;
+    var cTheatre = base.filter(function (s) { return s.category === '舞台演艺'; }).length;
+    var cLive = base.filter(function (s) { return s.category === '音乐现场'; }).length;
+    var wStage = tally(base, function (s) {
+      return s.production && WORK_BY_ID[s.production] ? WORK_BY_ID[s.production].title : s.title;
+    }).length;
+    var cityN = tally(base, function (s) { return s.city; }).length;
+    return '' +
+      '<div class="kpis kpis-report">' +
+        kpiLinkHTML(cStage, '演出场次', '#/overview?scope=stage&y=' + y) +
+        '<div class="kpi-group">' +
+          kpiLinkHTML(cTheatre, '场音乐剧 / 话剧', '#/overview?scope=theatre&y=' + y) +
+          kpiLinkHTML(cLive, '场音乐会等舞台', '#/overview?scope=live&y=' + y) +
+        '</div>' +
+        kpiHTML(wStage, '部剧目') +
+        kpiLinkHTML(cityN, '个城市', '#/cities?y=' + y) +
+      '</div>' +
+      '<div class="panel"><h2>' + y + ' 年月度演出</h2>' + monthChart(months) + '</div>' +
+      barPanel('年度音乐剧', titles, 8, ' 场') +
+      '<div class="panel"><div class="panel-head"><h2>年度城市</h2><em class="panel-sub">矩形面积 = 场次</em></div>' +
+        treemapHTML(cities, 8) + '</div>' +
+      '<div class="panel panel-cloud"><h2>年度角色</h2>' + roleCloud(list, 18) + '</div>' +
+      otherShowsPanel(others, y) +
+      onlinePanel(online, y) +
+      mediaPanelHTML(MEDIA.filter(function (s) { return s.date.slice(0, 4) === y; }),
+        '媒体与活动', y + ' 年专访 · 采访 · 综艺 · 刊物 · 宣发') +
+      '<div class="panel"><h2>年度同场演员</h2>' + castChipsFold(costars, 10) +
+        '<p class="panel-note">按同场卡司列统计；早年记录以备注为主，可能不完整。</p></div>' +
+      '<p class="panel-note">口径：音乐剧场次统计 ' + y + ' 年全部已公布场次（含已公布、尚未演出的排期' +
+        (futureN ? '，其中 ' + futureN + ' 场还没演' : '') + '），话剧 / 音乐会 / 节目不计入；' +
+        '已取消、延期的原场次不计入，卡司变更、场次变更仍计入。</p>';
+  }
+
+  function onlinePanel(list, y) {
+    if (!list.length) return '';
+    return '<div class="panel"><div class="panel-head"><h2>线上作品<span class="count">' + list.length + '</span></h2>' +
+      '<em class="panel-sub">' + y + ' 年 OST · 专辑 · EP · MV</em></div>' +
+      '<div class="mini-list">' + list.map(function (s) {
+        var songs = (s.songs || []).filter(Boolean);
+        var kind = typeText(s);
+        return '<div class="mini-row">' +
+          '<span class="mr-date">' + esc(mdOf(s.date)) + '<em>' + esc(s.date.slice(0, 4)) + '</em></span>' +
+          '<span class="mr-main"><b>' + esc(s.title) + '</b>' +
+            '<i>' + esc([
+              songs.length ? '单曲《' + songs.join('》《') + '》' : '',
+              kind, s.venue, s.role ? '饰 ' + s.role : ''
+            ].filter(Boolean).join(' · ')) + '</i></span>' +
+          '<span class="mr-go"></span>' +
+        '</div>';
+      }).join('') + '</div>' +
+      '<p class="panel-note">已标注歌名的是可核实的单曲 / 先行曲；未标注的为 OST 专辑，曲目以音乐平台为准。</p>' +
+      '</div>';
+  }
+
+  /* 媒体 / 活动行：每条都能点进单条详情 */
+  function mediaRowHTML(s) {
+    var meta = [s.type_raw || TYPE_LABEL[s.type] || '', s.venue, s.city].filter(Boolean).join(' · ');
+    return '<a class="mini-row media-row" href="#/record/' + esc(s.id) + '">' +
+      '<span class="mr-date">' + esc(mdOf(s.date)) + '<em>' + esc(String(s.date).slice(0, 4)) + '</em></span>' +
+      '<span class="mr-main"><b>' + esc(recTitle(s) || '未命名') + '</b>' +
+        '<i>' + esc(meta) + '</i></span>' +
+      '<span class="mr-go">›</span></a>';
+  }
+  /* 滚到指定卡片：offset 让出吸顶标题 + 吸顶筛选条 */
+  function scrollToSection(id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    var head = document.querySelector('.site-head');
+    var bar = document.querySelector('.work-filters');
+    var off = (head ? head.offsetHeight : 0) + (bar ? bar.offsetHeight : 0) + 8;
+    var y = el.getBoundingClientRect().top + (window.pageYOffset || 0) - off;
+    window.scrollTo(0, Math.max(0, y));
+  }
+
+  /* 作品页筛选条：sticky 到 works 模块底部会被顶走，滑过之后改用 fixed 固定在页顶 */
+  var PIN = { bar: null, sp: null };
+  function syncWorkBar() {
+    var bar = PIN.bar;
+    if (!bar || !document.body.contains(bar)) return;
+    var head = document.querySelector('.site-head');
+    var limit = head ? head.offsetHeight : 0;
+    if (!bar.classList.contains('is-pinned')) {
+      if (bar.getBoundingClientRect().top < limit - 0.5) {
+        PIN.sp.style.height = (bar.offsetHeight + 8) + 'px';
+        PIN.sp.style.display = 'block';
+        bar.classList.add('is-pinned');
+      }
+    } else if (PIN.sp.getBoundingClientRect().top > limit) {
+      bar.classList.remove('is-pinned');
+      PIN.sp.style.display = 'none';
+      PIN.sp.style.height = '';
+    }
+  }
+  function mountWorkBar(bar) {
+    var sp = document.createElement('div');
+    sp.className = 'work-filters-space';
+    bar.parentNode.insertBefore(sp, bar);
+    PIN.bar = bar; PIN.sp = sp;
+    syncWorkBar();
+  }
+
+  function mediaPanelHTML(list, title, sub, anchor) {
+    if (!list.length) return '';
+    var scrollable = list.length > 10;
+    return '<div class="panel media-panel"' + (anchor ? ' id="' + esc(anchor) + '"' : '') +
+      '><div class="panel-head"><h2>' + esc(title) +
+      '<span class="count">' + list.length + '</span></h2>' +
+      (sub ? '<em class="panel-sub">' + esc(sub) + '</em>' : '') + '</div>' +
+      '<div class="mini-list' + (scrollable ? ' media-scroll' : '') + '">' + list.map(mediaRowHTML).join('') + '</div>' +
+      (scrollable ? '<p class="panel-note media-hint">共 ' + list.length + ' 条，在卡片内上下滑动查看</p>' : '') +
+      '</div>';
+  }
+
+  function otherShowsPanel(list, y) {
+    if (!list.length) return '';
+    return '<div class="panel"><div class="panel-head"><h2>其他演出<span class="count">' + list.length + '</span></h2>' +
+      '<em class="panel-sub">' + y + ' 年音乐会 · 话剧 · 其他舞台</em></div>' +
+      '<div class="ov-list">' + list.map(ovRowHTML).join('') + '</div></div>';
+  }
+
+  /* 总报告筛选条：开始 / 结束 各一个年月弹层按钮（与总览筛选同形式），快捷区间保留 */
+  function rangePopsHTML() {
+    function pop(id, flag, title) {
+      return '<div class="city-pop' + (state[flag] ? ' is-open' : '') + '" id="' + id + '">' +
+        '<div class="cp-head"><b>' + esc(title) + '</b><button type="button" class="cp-clear">清除</button></div>' +
+        '<div class="cp-body"><ul class="cp-col cp-prov"></ul><ul class="cp-col cp-city"></ul></div>' +
+      '</div>';
+    }
+    return pop('range-pop', 'rangePop', '开始年月：先选年份，再选月份') +
+      pop('range2-pop', 'range2Pop', '结束年月：先选年份，再选月份');
+  }
+  function rangeBarHTML() {
+    var from = state.rangeY ? state.rangeY + '-' + (state.rangeM || '01') : '';
+    var to = state.rangeY2 ? state.rangeY2 + '-' + (state.rangeM2 || '12') : '';
+    function btn(id, flag, text, on) {
+      return '<button id="' + id + '" class="f-citybtn' + (on ? ' is-on' : '') +
+        (state[flag] ? ' is-active' : '') + '" type="button">' +
+        '<span>' + esc(text) + '</span>' + POP_CARET + '</button>';
+    }
+    return '<div class="range-bar">' +
+        '<div class="rb-grp"><span class="rb-label">开始</span><div class="rb-ctl">' +
+          btn('rep-from', 'rangePop', ymText(state.rangeY, state.rangeM, '01', '全部'), !!state.rangeY) +
+        '</div></div>' +
+        '<span class="rb-dash">–</span>' +
+        '<div class="rb-grp"><span class="rb-label">结束</span><div class="rb-ctl">' +
+          btn('rep-to', 'range2Pop', ymText(state.rangeY2, state.rangeM2, '12', '全部'), !!state.rangeY2) +
+        '</div></div>' +
+        '<div class="rb-acts">' +
+          '<button type="button" class="ghost sm' + (from === '2020-07' && !to ? ' is-on' : '') + '" data-range="2020-07">2020-07 起</button>' +
+          (from || to ? '<button type="button" class="ghost sm" data-range="">全部</button>' : '') +
+        '</div>' +
+      '</div>';
+  }
+
+  function totalReport() {
+    var from = state.rangeY ? state.rangeY + '-' + (state.rangeM || '01') : '';
+    var to = state.rangeY2 ? state.rangeY2 + '-' + (state.rangeM2 || '12') : '';
+    var list = REPORT.filter(function (s) {
+      var m = s.date.slice(0, 7);
+      if (from && m < from) return false;
+      if (to && m > to) return false;
+      return true;
+    });
+    var mediaList = MEDIA.filter(function (s) {
+      var m = s.date.slice(0, 7);
+      if (from && m < from) return false;
+      if (to && m > to) return false;
+      return true;
+    });
+    var workList = ALL_WORK.filter(function (s) {
+      var m = s.date.slice(0, 7);
+      if (from && m < from) return false;
+      if (to && m > to) return false;
+      return true;
+    });
+    var workCats = tally(workList, function (s) { return s.category; });
+    var workSub = '含 ' + workCats.map(function (c) { return c.k; }).join(' · ');
+    var titles = tally(list, function (s) { return s.production && WORK_BY_ID[s.production] ? WORK_BY_ID[s.production].title : s.title; });
+    var years = tally(list, function (s) { return s.date.slice(0, 4); });
+    var cities = tally(list, function (s) { return s.city; });
+    var venues = tally(list, function (s) { return s.venue; });
+    var costars = tallyCast(list);
+    /* 顶部卡片：统一口径——舞台演艺 + 音乐现场（音乐现场不含彩蛋、声音出演） */
+    var base = workList.filter(function (s) { return scopeMatch(s, 'stage'); });
+    var workN = tally(base, function (s) {
+      return s.production && WORK_BY_ID[s.production] ? WORK_BY_ID[s.production].title : s.title;
+    }).length;
+    var musicalN = tally(base.filter(function (s) { return s.type === 'musical'; }),
+      function (s) { return s.production; }).length;
+    var playN = tally(base.filter(function (s) { return s.type === 'play'; }),
+      function (s) { return s.production; }).length;
+    var venueN = tally(base.filter(function (s) { return s.venue; }),
+      function (s) { return s.venue; }).length;
+    var cityN = tally(base, function (s) { return s.city; }).length;
+    return '' +
+      '<div class="kpis kpis-report">' +
+        kpiLinkHTML(workN, '部演出剧目', '#/overview?scope=stage') +
+        '<div class="kpi-group">' +
+          kpiLinkHTML(musicalN, '部音乐剧', '#/works?wf=musical') +
+          kpiLinkHTML(playN, '部话剧', '#/works?wf=play') +
+        '</div>' +
+        kpiLinkHTML(venueN, '座剧场', '#/venues') +
+        kpiLinkHTML(cityN, '个城市', '#/cities') +
+      '</div>' +
+      '<div class="panel"><h2>年度场次</h2>' + yearChart(years.slice().sort(function (a, b) { return a.k - b.k; })) + '</div>' +
+      barPanel('作品场次', titles, titles.length, ' 场', '', true) +
+      '<div class="panel" id="city-map"><div class="panel-head"><h2>Top 10 城市</h2><em class="panel-sub">圆面积 = 演出场次</em></div>' +
+        cityMapHTML() + '</div>' +
+      '<div class="panel panel-cloud"><h2>角色词云</h2>' + roleCloud(list, 30) + '</div>' +
+      '<div class="panel"><div class="panel-head"><h2>合作演员索引</h2><em class="panel-sub">点击姓名检索全部记录（含取消 / 延期）</em></div>' +
+        castChipsFold(costars, 10) + '</div>' +
+      '<div class="panel"><div class="panel-head"><h2>年度 × 月度热力图</h2>' +
+        '<em class="panel-sub">' + esc(workSub) + '</em></div>' + heatmapHTML(workList) + '</div>' +
+      mediaPanelHTML(mediaList, '媒体与活动', '所选时间范围内的专访 · 采访 · 综艺 · 刊物 · 宣发') +
+      '<p class="panel-note">口径：统计音乐剧与话剧的全部已公布场次（含已公布、尚未演出的排期），音乐会 / 节目 / 影视不计入；' +
+        '热力图则包含全部有记录的工作（演出、媒体、活动、发行），仅去掉已取消 / 延期的原记录；' +
+        '演出记录自 2013 年起收录，早期场次可能不全，' +
+        '因此全站不提供「累计总场次」，只看逐年与单部作品数字。</p>';
+  }
+
+  function monthChart(months) {
+    var max = Math.max.apply(null, months.map(function (m) { return m.v; }).concat([1]));
+    var W = 640, H = 150, padL = 10, padR = 10, padT = 12, padB = 24;
+    var bw = (W - padL - padR) / 12;
+    var bars = '', labels = '';
+    months.forEach(function (m, i) {
+      var h = Math.round((H - padT - padB) * m.v / max);
+      var x = padL + i * bw + bw * 0.22;
+      var y = H - padB - h;
+      var w = bw * 0.56;
+      bars += '<rect class="bar" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) +
+        '" height="' + h.toFixed(1) + '" rx="2"><title>' + m.k + ' · ' + m.v + ' 场</title></rect>';
+      if (m.v) bars += '<text class="bar-v" x="' + (x + w / 2).toFixed(1) + '" y="' + (y - 4).toFixed(1) + '" text-anchor="middle">' + m.v + '</text>';
+      labels += '<text class="bar-l" x="' + (padL + i * bw + bw / 2).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + (i + 1) + '</text>';
+    });
+    return '<div class="chart-wrap"><svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img">' +
+      '<line class="axis" x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '"/>' +
+      bars + labels + '</svg></div>';
+  }
+
+  /* 年度柱状图：横轴为年份 */
+  function yearChart(rows) {
+    if (!rows.length) return '<div class="empty">暂无年度数据</div>';
+    var max = Math.max.apply(null, rows.map(function (r) { return r.v; }).concat([1]));
+    var W = 640, H = 190, padL = 14, padR = 14, padT = 18, padB = 30;
+    var bw = (W - padL - padR) / rows.length;
+    var bars = '', labels = '';
+    rows.forEach(function (r, i) {
+      var h = Math.round((H - padT - padB) * r.v / max);
+      var x = padL + i * bw + bw * 0.2;
+      var y = H - padB - h;
+      var w = Math.max(4, bw * 0.6);
+      bars += '<rect class="bar" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) +
+        '" height="' + h.toFixed(1) + '" rx="2"><title>' + esc(r.k + ' 年 · ' + r.v + ' 场') + '</title></rect>';
+      if (r.v) bars += '<text class="bar-v" x="' + (x + w / 2).toFixed(1) + '" y="' + (y - 4).toFixed(1) +
+        '" text-anchor="middle" style="font-size:11px">' + r.v + '</text>';
+      labels += '<text class="bar-l" x="' + (padL + i * bw + bw / 2).toFixed(1) + '" y="' + (H - 7) +
+        '" text-anchor="middle" style="font-size:11px">' + esc(r.k) + '</text>';
+    });
+    return '<div class="chart-wrap"><svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img">' +
+      '<line class="axis" x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '"/>' +
+      bars + labels + '</svg></div>';
+  }
+
+  /* 矩形数图（treemap）：面积 = 场次 */
+  function treemapHTML(rows, limit) {
+    var top = rows.slice(0, limit || 8);
+    if (!top.length) return '<div class="empty">暂无城市数据</div>';
+    var total = top.reduce(function (a, r) { return a + r.v; }, 0) || 1;
+    var W = 640, H = 300, target = total / 3, cur = [], acc = 0, strips = [];
+    top.forEach(function (r) {
+      cur.push(r); acc += r.v;
+      if (acc >= target && strips.length < 2) { strips.push({ items: cur, area: acc }); cur = []; acc = 0; }
+    });
+    if (cur.length) strips.push({ items: cur, area: acc });
+    var COLORS = ['#8a9a86', '#a8988a', '#9aa5ac', '#b0a3a8', '#a3ac9b', '#b3a897'];
+    var yPos = 0, ci = 0, cells = '';
+    strips.forEach(function (st) {
+      var h = H * st.area / total, xPos = 0;
+      st.items.forEach(function (r) {
+        var w = W * r.v / st.area;
+        var fill = COLORS[ci % COLORS.length]; ci++;
+        var label = r.k, len = Math.max(1, label.length);
+        var cw = Math.max(1, w - 8), ch = Math.max(1, h - 8);
+        var fsName = Math.max(9, Math.min(34, cw / (len * 1.04), ch * 0.5));
+        var fsVal = Math.max(8, Math.min(14, fsName * 0.5));
+        var cx = xPos + w / 2, cy = yPos + h / 2;
+        var nameY = cy - (fsVal + 2) / 2;
+        var valY = cy + (fsName + 2) / 2;
+        cells += '<g><rect x="' + xPos.toFixed(1) + '" y="' + yPos.toFixed(1) + '" width="' + (w - 2).toFixed(1) +
+          '" height="' + (h - 2).toFixed(1) + '" rx="6" fill="' + fill + '"><title>' +
+          esc(r.k + ' · ' + r.v + ' 场') + '</title></rect>' +
+          '<text x="' + cx.toFixed(1) + '" y="' + nameY.toFixed(1) + '" text-anchor="middle" dominant-baseline="middle" fill="#fff" style="font-size:' +
+          fsName.toFixed(1) + 'px;font-weight:600">' + esc(label) + '</text>' +
+          '<text x="' + cx.toFixed(1) + '" y="' + valY.toFixed(1) + '" text-anchor="middle" dominant-baseline="middle" fill="#fff" opacity=".9" style="font-size:' +
+          fsVal.toFixed(1) + 'px">' + r.v + ' 场</text></g>';
+        xPos += w;
+      });
+      yPos += h;
+    });
+    return '<div class="chart-wrap"><svg class="treemap" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="城市场次矩形数图">' +
+      cells + '</svg></div>';
+  }
+
+  /* 地图固定展示全部已公布演出的 Top 10 城市，不随报告时间筛选变化 */
+  function cityMapHTML() {
+    var rows = tally(REPORT, function (s) { return s.city; }).slice(0, 10);
+    if (!rows.length || !GEO.paths.length) return '<div class="empty">暂无城市数据</div>';
+    var max = rows[0].v;
+    var anchors = { '哈尔滨': 'end', '东莞': 'end', '南京': 'end', '成都': 'end', '重庆': 'end', '北京': 'end' };
+    var dys = { '上海': 6, '北京': -6, '哈尔滨': 4, '东莞': -8, '深圳': 28, '南京': -24, '成都': -8, '福州': 14, '重庆': 16, '武汉': 28 };
+    var paths = GEO.paths.map(function (d) { return '<path d="' + d + '"/>'; }).join('');
+    var bubbles = rows.map(function (r) {
+      var c = GEO.cities[r.k];
+      if (!c) return '';
+      var rad = 4 + Math.sqrt(r.v / max) * 30;
+      var anchor = anchors[r.k] || c.anchor || 'start';
+      var lx = c.x + (anchor === 'start' ? rad + (r.k === '上海' ? 8 : 5) : -(rad + 5));
+      var ly = c.y + (dys[r.k] || 4);
+      return '<g class="bub' + (r.k === '上海' ? ' is-key' : '') + '"><title>' + esc(r.k + ' · ' + r.v + ' 场') + '</title>' +
+        '<circle cx="' + c.x + '" cy="' + c.y + '" r="' + rad.toFixed(1) + '"/>' +
+        '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="' + anchor + '">' +
+          esc(r.k) + '<tspan class="bub-n" dx="3">' + r.v + '</tspan></text></g>';
+    }).join('');
+    var sum = rows.reduce(function (a, r) { return a + r.v; }, 0);
+    var share = REPORT.length ? Math.round(sum / REPORT.length * 100) : 0;
+    return '<div class="map-wrap"><svg class="map" viewBox="' + esc(GEO.viewBox) + '" role="img" aria-label="城市演出场次气泡图">' +
+      '<g class="map-land">' + paths + '</g><g class="map-bubbles">' + bubbles + '</g></svg></div>';
+  }
+
+  function roleCloud(list, limit) {
+    var map = {};
+    list.forEach(function (s) {
+      roleTokens(s).forEach(function (r) {
+        if (PLACEHOLDER.test(r)) return;
+        map[r] = (map[r] || 0) + 1;
+      });
+    });
+    var rows = Object.keys(map).map(function (k) { return { k: k, v: map[k] }; })
+      .sort(function (a, b) { return b.v - a.v || (a.k < b.k ? -1 : 1); }).slice(0, limit || 30);
+    if (!rows.length) return '<div class="empty">暂无角色数据</div>';
+    return '<div class="cloud-wrap"><canvas class="cloud-canvas" data-words="' +
+      encodeURIComponent(JSON.stringify(rows)) + '" aria-label="角色词云"></canvas></div>';
+  }
+
+  function drawRoleCloud(canvas) {
+    var raw = canvas.getAttribute('data-words') || '';
+    var rows;
+    try { rows = JSON.parse(decodeURIComponent(raw)); } catch (e) { return; }
+    if (!rows || !rows.length) return;
+    var host = canvas.parentElement;
+    var W = Math.round((host && host.clientWidth) || canvas.clientWidth || 560);
+    if (W < 80) W = 560;
+    var H = Math.round(Math.max(280, Math.min(420, W * 0.82)));
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    canvas.style.height = H + 'px';
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    var max = rows[0].v || 1;
+    var palette = ['#356fa8', '#d46645', '#668d43', '#bd8b2e', '#557f9e', '#946487', '#3d887d', '#aa6259'];
+    var placed = [];
+    var painted = [];
+    var cx = W / 2, cy = H / 2;
+    var leafLength = H * 0.74;
+    var halfWidth = Math.min(W * 0.32, H * 0.34);
+    var tilt = 0.42, cos = Math.cos(tilt), sin = Math.sin(tilt);
+    var scale = Math.min(1, Math.max(0.7, W / 560));
+
+    function toLeaf(x, y) {
+      var dx = x - cx, dy = y - cy;
+      return { u: dx * cos + dy * sin, v: -dx * sin + dy * cos };
+    }
+    function halfAt(v) {
+      var t = (v + leafLength / 2) / leafLength;
+      if (t <= 0 || t >= 1) return 0;
+      return halfWidth * Math.pow(Math.sin(Math.PI * t), 0.78) * (0.88 + 0.18 * t);
+    }
+    function insideLeaf(x, y, w, h) {
+      var points = [
+        [-w / 2, -h / 2], [w / 2, -h / 2], [-w / 2, h / 2], [w / 2, h / 2],
+        [0, -h / 2], [0, h / 2], [-w / 2, 0], [w / 2, 0]
+      ];
+      for (var i = 0; i < points.length; i++) {
+        var p = toLeaf(x + points[i][0], y + points[i][1]);
+        if (Math.abs(p.v) >= leafLength / 2 || Math.abs(p.u) > halfAt(p.v) - 3) return false;
+      }
+      return true;
+    }
+    function hitTest(x, y, w, h) {
+      var l = x - w / 2, r = x + w / 2, t = y - h / 2, b = y + h / 2;
+      for (var i = 0; i < placed.length; i++) {
+        var p = placed[i];
+        if (l < p.r && r > p.l && t < p.b && b > p.t) return true;
+      }
+      return false;
+    }
+    rows.forEach(function (r, i) {
+      var size = Math.max(10, Math.round((10 + Math.sqrt(r.v / max) * 28) * scale));
+      var x = cx, y = cy, w = 0, h = 0, ok = false;
+      for (var attempt = 0; attempt < 4 && !ok; attempt++) {
+        if (attempt) size = Math.max(9, size - 2);
+        ctx.font = (i < 6 ? '600 ' : '500 ') + size + 'px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+        w = ctx.measureText(r.k).width + 7;
+        h = size * 1.12;
+        var angle = 0, rad = 0;
+        for (var step = 0; step < 10000; step++) {
+          var sx = Math.cos(angle) * rad, sy = Math.sin(angle) * rad * 0.86;
+          x = cx + sx * cos - sy * sin;
+          y = cy + sx * sin + sy * cos;
+          if (insideLeaf(x, y, w, h) && !hitTest(x, y, w, h)) { ok = true; break; }
+          angle += 0.18;
+          rad += 0.085;
+        }
+      }
+      if (!ok) return;
+      placed.push({ l: x - w / 2, r: x + w / 2, t: y - h / 2, b: y + h / 2 });
+      painted.push({ text: r.k, x: x, y: y, font: ctx.font, color: palette[i % palette.length], alpha: i < 6 ? 1 : 0.9 });
+    });
+    if (!painted.length) return;
+
+    /* 按文字实际范围裁掉画布空白，并适度放大铺满卡片宽度 */
+    var minL = Infinity, maxR = -Infinity, minT = Infinity, maxB = -Infinity;
+    placed.forEach(function (p) {
+      if (p.l < minL) minL = p.l;
+      if (p.r > maxR) maxR = p.r;
+      if (p.t < minT) minT = p.t;
+      if (p.b > maxB) maxB = p.b;
+    });
+    var pad = 6;
+    var bw = maxR - minL + pad * 2, bh = maxB - minT + pad * 2;
+    var zoom = Math.max(0.7, Math.min(1.4, (W - 4) / bw));
+    var outW = Math.round(bw * zoom), outH = Math.round(bh * zoom);
+    canvas.width = Math.round(outW * dpr);
+    canvas.height = Math.round(outH * dpr);
+    canvas.style.width = outW + 'px';
+    canvas.style.height = outH + 'px';
+    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
+    ctx.clearRect(0, 0, outW / zoom, outH / zoom);
+    painted.forEach(function (p) {
+      ctx.font = p.font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = p.alpha;
+      ctx.fillText(p.text, p.x - minL + pad, p.y - minT + pad);
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  function bindRoleClouds(root) {
+    root.querySelectorAll('.cloud-canvas').forEach(drawRoleCloud);
+    if (!window.__cloudResizeBound) {
+      window.__cloudResizeBound = true;
+      var timer = 0;
+      window.addEventListener('resize', function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () {
+          document.querySelectorAll('.cloud-canvas').forEach(drawRoleCloud);
+        }, 160);
+      });
+    }
+  }
+
+  function tallyCast(list) {
+    var map = {};
+    list.forEach(function (s) {
+      (s.cast || []).forEach(function (n) { map[n] = (map[n] || 0) + 1; });
+    });
+    return Object.keys(map).map(function (k) { return { k: k, v: map[k] }; })
+      .sort(function (a, b) { return b.v - a.v; });
+  }
+
+  function castChips(rows, limit) {
+    if (!rows.length) return '<div class="empty">暂无同场演员数据</div>';
+    var top = rows.slice(0, limit || 40);
+    return '<div class="costars">' + top.map(function (r) {
+      return '<a class="cast-chip" href="#/overview?q=' + encodeURIComponent(r.k) + '">' +
+        esc(r.k) + '<b>' + r.v + '</b></a>';
+    }).join('') + '</div>' +
+      (rows.length > (limit || 40) ? '<p class="panel-note">共 ' + rows.length + ' 位，显示前 ' + (limit || 40) + ' 位。</p>' : '');
+  }
+
+  /* 只显示前 n 位，其余收进「展开」 */
+  function castChipsFold(rows, n) {
+    if (!rows.length) return '<div class="empty">暂无同场演员数据</div>';
+    function chips(arr) {
+      return '<div class="costars">' + arr.map(function (r) {
+        return '<a class="cast-chip" href="#/overview?q=' + encodeURIComponent(r.k) + '">' +
+          esc(r.k) + '<b>' + r.v + '</b></a>';
+      }).join('') + '</div>';
+    }
+    var top = rows.slice(0, n), rest = rows.slice(n);
+    return chips(top) +
+      (rest.length ? '<details class="cast-more"><summary>展开其余 ' + rest.length + ' 位同场演员</summary>' +
+        chips(rest) + '</details>' : '');
+  }
+
+  function heatmapHTML(list) {
+    if (!list.length) return '<p class="panel-note">该时间范围内暂无记录。</p>';
+    var bucket = {};
+    list.forEach(function (s) {
+      var key = s.date.slice(0, 7);
+      bucket[key] = (bucket[key] || 0) + 1;
+    });
+    var monthKeys = Object.keys(bucket).sort();
+    var startYear = +monthKeys[0].slice(0, 4);
+    var endYear = +monthKeys[monthKeys.length - 1].slice(0, 4);
+    var max = 1;
+    Object.keys(bucket).forEach(function (k) { if (bucket[k] > max) max = bucket[k]; });
+    var html = '<div class="hm-wrap"><div class="hm-grid">';
+    html += '<div class="hm-head"></div>';
+    for (var m = 1; m <= 12; m++) html += '<div class="hm-head">' + m + '</div>';
+    for (var y = startYear; y <= endYear; y++) {
+      html += '<div class="hm-year">' + y + '</div>';
+      for (var mo = 1; mo <= 12; mo++) {
+        var n = bucket[y + '-' + pad2(mo)] || 0;
+        var a = n ? 0.16 + 0.8 * Math.sqrt(n / max) : 0;
+        html += '<div class="hm-cell" style="background:rgba(125,139,122,' + a.toFixed(2) + ')" title="' +
+          y + ' 年 ' + mo + ' 月 · ' + n + ' 条记录"></div>';
+      }
+    }
+    html += '</div><div class="hm-legend"><span>少</span>';
+    [0.2, 0.4, 0.6, 0.8, 0.96].forEach(function (a) {
+      html += '<i style="background:rgba(125,139,122,' + a + ')"></i>';
+    });
+    html += '<span>多</span></div></div>';
+    return html;
+  }
+
+  /* ================= 记录片段（旧模块用） ================= */
+  function recHTML(s) {
+    var tags = [typeTag(s)].concat(specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }));
+    if (statusTag(s)) tags.push(statusTag(s));
+    var line = [s.city, s.venue].filter(Boolean).join(' · ');
+    if (line && s.time) line += ' · ' + s.time;
+    else if (s.time) line = s.time;
+    return '<article class="rec' + (noShow(s) ? ' is-off' : '') + '">' +
+      '<div class="rec-date"><b>' + esc(String(s.date).slice(8, 10)) + '</b>' + esc(weekdayTagged(s.date)) + '</div>' +
+      '<div class="rec-body">' +
+        '<div class="rec-title"><a href="' + workHref(s) + '">' + esc(s.title) + '</a></div>' +
+        (line ? '<div class="rec-sub">' + esc(line) + '</div>' : '') +
+        (tags.length ? '<div class="rec-tags">' + tags.join('') + '</div>' : '') +
+        (s.change_note ? '<div class="rec-note">' + esc(s.change_note) + '</div>' : '') +
+      '</div></article>';
+  }
+
+  /* ================= 模块工具 ================= */
+  function fill(sel, values, firstLabel) {
+    var html = '<option value="">' + firstLabel + '</option>';
+    values.forEach(function (v) {
+      if (Array.isArray(v)) {
+        html += '<option value="' + esc(v[0]) + '">' + esc(v[1]) + '</option>';
+      } else {
+        html += '<option value="' + esc(v) + '">' + esc(v) + '</option>';
+      }
+    });
+    sel.innerHTML = html;
+  }
+
+  /* 通用两级选择弹层（左列大类 + 右列细项），形式与「省市」一致。
+     用于 年/月、大类/类型。模块非 data:true，选中后由调用方手动 sync 按钮 + refreshData。
+     opts: { btnSel, popId, flag, leftAllLabel, rightAllLabel(可传函数),
+             getLefts()->[{val,label,count}], getRights(left)->[{val,label,count}],
+             curLeft(), curRight(), onLeft(v), onRight(v), onClear(), label(), isOn() }
+     返回 { sync } 供外部（如重置）强制刷新按钮与列表。 */
+  function mountTwoLevel(root, opts) {
+    var btn = root.querySelector(opts.btnSel);
+    var pop = root.querySelector('#' + opts.popId);
+    if (!btn || !pop) return null;
+    var leftUl = pop.querySelector('.cp-prov');
+    var rightUl = pop.querySelector('.cp-city');
+    function onFlag() { return !!state[opts.flag]; }
+    function itemCls(on) { return 'cp-item' + (on ? ' is-sel' : ''); }
+    function rightAllText() {
+      return typeof opts.rightAllLabel === 'function' ? opts.rightAllLabel() : opts.rightAllLabel;
+    }
+    function renderLeft() {
+      var all = (opts.single || opts.noAll ? [] : [{ val: '', label: opts.leftAllLabel }]).concat(opts.getLefts());
+      leftUl.innerHTML = all.map(function (it) {
+        return '<li class="' + itemCls(opts.curLeft() === it.val) + '" data-val="' + esc(it.val) + '">' +
+          esc(it.label) + (it.count != null ? '<em>' + it.count + '</em>' : '') + '</li>';
+      }).join('');
+    }
+    function renderRight() {
+      if (opts.single || !rightUl) return;
+      var all = (opts.noAll ? [] : [{ val: '', label: rightAllText() }]).concat(opts.getRights(opts.curLeft()));
+      rightUl.innerHTML = all.map(function (it) {
+        return '<li class="' + itemCls(opts.curRight() === it.val) + '" data-val="' + esc(it.val) + '">' +
+          esc(it.label) + (it.count != null ? '<em>' + it.count + '</em>' : '') + '</li>';
+      }).join('');
+    }
+    function syncBtn() {
+      var sp = btn.querySelector('span');
+      if (sp) sp.textContent = opts.label();
+      btn.classList.toggle('is-on', !!opts.isOn());
+      btn.classList.toggle('is-active', onFlag());
+      pop.classList.toggle('is-open', onFlag());
+    }
+    function sync() { syncBtn(); renderLeft(); renderRight(); }
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      state[opts.flag] = !state[opts.flag];
+      sync();
+    });
+    leftUl.addEventListener('click', function (e) {
+      var li = e.target.closest('.cp-item');
+      if (!li) return;
+      opts.onLeft(li.getAttribute('data-val') || '');
+      /* single 模式（如年度报告选年份）：选左列即确定并关闭；两级模式选左列保持展开 */
+      state[opts.flag] = !opts.single;
+      sync();
+      refreshData();
+    });
+    if (rightUl) rightUl.addEventListener('click', function (e) {
+      var li = e.target.closest('.cp-item');
+      if (!li) return;
+      opts.onRight(li.getAttribute('data-val') || '');
+      state[opts.flag] = false;
+      sync();
+      refreshData();
+    });
+    var clearBtn = pop.querySelector('.cp-clear');
+    if (clearBtn) clearBtn.addEventListener('click', function () {
+      opts.onClear();
+      state[opts.flag] = false;
+      sync();
+      refreshData();
+    });
+    /* 点击弹层外部关闭：所有两级弹层共享一个 document 监听（只注册一次） */
+    registerPopover(opts.popId, opts.flag, opts.btnSel);
+    sync();
+    return { sync: sync };
+  }
+
+  /* 弹层外部点击关闭：注册到全局，只装一个 document 监听 */
+  function registerPopover(popId, flag, btnSel) {
+    window.__popRegistry = window.__popRegistry || [];
+    var regged = false;
+    window.__popRegistry.forEach(function (r) { if (r.popId === popId) regged = true; });
+    if (!regged) window.__popRegistry.push({ popId: popId, flag: flag, btnSel: btnSel });
+    if (!window.__popDocClick) {
+      window.__popDocClick = function (e) {
+        if (!document.body.contains(e.target)) return;
+        (window.__popRegistry || []).forEach(function (reg) {
+          if (!state[reg.flag]) return;
+          var p = document.getElementById(reg.popId);
+          var b = document.querySelector(reg.btnSel);
+          if ((p && p.contains(e.target)) || (b && b.contains(e.target))) return;
+          state[reg.flag] = false;
+          if (p) p.classList.remove('is-open');
+          if (b) b.classList.remove('is-active');
+        });
+      };
+      document.addEventListener('click', window.__popDocClick);
+    }
+  }
+
+  /* 多选弹层：左列只切换右侧列表，右列点选可多选（再次点击取消） */
+  function mountMultiPicker(root, opts) {
+    var btn = root.querySelector(opts.btnSel);
+    var pop = root.querySelector('#' + opts.popId);
+    if (!btn || !pop) return null;
+    var leftUl = pop.querySelector('.cp-prov');
+    var rightUl = pop.querySelector('.cp-city');
+    if (!leftUl || !rightUl) return null;
+    var leftVal = '';
+    function itemCls(on) { return 'cp-item' + (on ? ' is-sel' : ''); }
+    function renderLeft() {
+      var items = [{ val: '', label: opts.allLabel }].concat(opts.getLefts());
+      leftUl.innerHTML = items.map(function (it) {
+        return '<li class="' + itemCls(leftVal === it.val) + '" data-val="' + esc(it.val) + '">' +
+          esc(it.label) + (it.count != null ? '<em>' + it.count + '</em>' : '') + '</li>';
+      }).join('');
+    }
+    function renderRight() {
+      var sel = opts.selected();
+      var items = opts.getRights(leftVal);
+      rightUl.innerHTML = items.length ? items.map(function (it) {
+        var on = sel.indexOf(it.val) >= 0;
+        return '<li class="' + itemCls(on) + '" data-val="' + esc(it.val) + '">' +
+          '<span>' + esc(it.label) + '</span>' +
+          '<span class="cp-num">' + (it.count != null ? '<em>' + it.count + '</em>' : '') +
+          (on ? '<i class="cp-ck">✓</i>' : '') + '</span></li>';
+      }).join('') : '<li class="cp-empty">暂无可选项</li>';
+    }
+    function sync() {
+      var sp = btn.querySelector('span');
+      if (sp) sp.textContent = opts.label();
+      btn.classList.toggle('is-on', !!opts.selected().length);
+      btn.classList.toggle('is-active', !!state[opts.flag]);
+      pop.classList.toggle('is-open', !!state[opts.flag]);
+      renderLeft();
+      renderRight();
+    }
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      state[opts.flag] = !state[opts.flag];
+      sync();
+    });
+    leftUl.addEventListener('click', function (e) {
+      var li = e.target.closest('.cp-item');
+      if (!li) return;
+      leftVal = li.getAttribute('data-val') || '';
+      renderLeft();
+      renderRight();
+    });
+    rightUl.addEventListener('click', function (e) {
+      var li = e.target.closest('.cp-item');
+      if (!li) return;
+      opts.onToggle(li.getAttribute('data-val') || '');
+      sync();
+      if (opts.after) opts.after();
+      refreshData();
+    });
+    var clearBtn = pop.querySelector('.cp-clear');
+    if (clearBtn) clearBtn.addEventListener('click', function () {
+      opts.onClear();
+      sync();
+      if (opts.after) opts.after();
+      refreshData();
+    });
+    registerPopover(opts.popId, opts.flag, opts.btnSel);
+    sync();
+    return { sync: sync };
+  }
+
+  /* 总览 / 目录页共用：省—市与大类—类型多选、已选条件删除 */
+  function mountCityTypeFilters(root, includeScope) {
+    if (!root.querySelector('#f-city') || !root.querySelector('#f-type')) return null;
+    function py(a, b) { return String(a).localeCompare(String(b), 'zh-Hans-CN'); }
+    var catCount = {}, typeByCat = {}, typeAll = {}, cityCount = {};
+    SHOWS.forEach(function (s) {
+      var c = s.category;
+      if (c) {
+        catCount[c] = (catCount[c] || 0) + 1;
+        if (s.type_raw) {
+          typeByCat[c] = typeByCat[c] || {};
+          typeByCat[c][s.type_raw] = (typeByCat[c][s.type_raw] || 0) + 1;
+          typeAll[s.type_raw] = (typeAll[s.type_raw] || 0) + 1;
+        }
+      }
+      if (s.city) cityCount[s.city] = (cityCount[s.city] || 0) + 1;
+    });
+    function chipHTML(kind, val, label) {
+      return '<button type="button" class="f-chip" data-kind="' + kind + '" data-val="' + esc(val) + '">' +
+        esc(label) + '<i aria-hidden="true">×</i></button>';
+    }
+    function renderChips() {
+      var el = root.querySelector('#f-chips');
+      if (!el) return;
+      var out = [];
+      if (includeScope && state.scope && SCOPE_LABEL[state.scope]) {
+        out.push(chipHTML('scope', '', SCOPE_LABEL[state.scope]));
+      }
+      state.cities.forEach(function (c) { out.push(chipHTML('city', c, c)); });
+      state.types.forEach(function (t) { out.push(chipHTML('type', t, t)); });
+      el.innerHTML = out.join('');
+      el.classList.toggle('is-empty', !out.length);
+    }
+    var typePicker = mountMultiPicker(root, {
+      btnSel: '#f-type', popId: 'type-pop', flag: 'typePop', allLabel: '全部大类',
+      getLefts: function () {
+        return CAT_ORDER.filter(function (c) { return catCount[c]; }).map(function (c) {
+          return { val: c, label: c, count: catCount[c] };
+        });
+      },
+      getRights: function (cat) {
+        var map = cat ? typeByCat[cat] : typeAll;
+        return Object.keys(map || {}).sort(py).map(function (t) {
+          return { val: t, label: t, count: map[t] };
+        });
+      },
+      selected: function () { return state.types; },
+      onToggle: function (v) {
+        if (!v) return;
+        var i = state.types.indexOf(v);
+        if (i >= 0) state.types.splice(i, 1); else state.types.push(v);
+        state.limit = 60;
+      },
+      onClear: function () { state.types = []; state.limit = 60; },
+      label: typeFilterLabel, after: renderChips
+    });
+    var PROV = GEO.provinces || {};
+    var provNames = Object.keys(PROV).sort(py);
+    function cityOpts(prov) {
+      var list = prov ? (PROV[prov] || []) : Object.keys(cityCount);
+      return list.filter(function (c) { return cityCount[c]; }).sort(py);
+    }
+    var cityPicker = mountMultiPicker(root, {
+      btnSel: '#f-city', popId: 'city-pop', flag: 'cityPop', allLabel: '全部省份',
+      getLefts: function () {
+        return provNames.filter(function (p) { return cityOpts(p).length; }).map(function (p) {
+          return { val: p, label: p, count: cityOpts(p).length };
+        });
+      },
+      getRights: function (prov) {
+        var list = cityOpts(prov);
+        var extra = state.cities.filter(function (c) { return cityCount[c] && list.indexOf(c) < 0; });
+        return list.concat(extra).map(function (c) {
+          return { val: c, label: c, count: cityCount[c] };
+        });
+      },
+      selected: function () { return state.cities; },
+      onToggle: function (v) {
+        if (!v) return;
+        var i = state.cities.indexOf(v);
+        if (i >= 0) state.cities.splice(i, 1); else state.cities.push(v);
+        state.limit = 60;
+      },
+      onClear: function () { state.cities = []; state.limit = 60; },
+      label: cityFilterLabel, after: renderChips
+    });
+    function sync() {
+      if (cityPicker) cityPicker.sync();
+      if (typePicker) typePicker.sync();
+      renderChips();
+    }
+    var chips = root.querySelector('#f-chips');
+    if (chips) chips.addEventListener('click', function (e) {
+      var b = e.target.closest('.f-chip');
+      if (!b) return;
+      var kind = b.getAttribute('data-kind'), val = b.getAttribute('data-val');
+      if (kind === 'scope' && includeScope) state.scope = '';
+      else if (kind === 'city') state.cities = state.cities.filter(function (x) { return x !== val; });
+      else if (kind === 'type') state.types = state.types.filter(function (x) { return x !== val; });
+      state.limit = 60;
+      sync();
+      refreshData();
+    });
+    renderChips();
+    return { sync: sync, renderChips: renderChips };
+  }
+
+  /* ================= 页面渲染 ================= */
+  function currentPage() {
+    var p = (config.pages || []).filter(function (x) { return x.id === state.page; })[0];
+    return p || DIR_PAGES[state.page] || (config.pages || [])[0] || { id: 'home', label: '首页', modules: [] };
+  }
+
+  function paint(sec, mod) {
+    var def = MODULES[mod.type];
+    if (!def) {
+      sec.innerHTML = '<div class="mod-err">未知模块：' + esc(mod.type) + '</div>';
+      return;
+    }
+    try {
+      sec.innerHTML = def.render(mod.settings || {});
+      if (def.bind) def.bind(sec);
+    } catch (err) {
+      sec.innerHTML = '<div class="mod-err">模块「' + esc(def.label || mod.type) + '」渲染失败：' + esc(err.message) + '</div>';
+    }
+  }
+
+  function renderPage() {
+    var page = currentPage();
+    var host = document.getElementById('page');
+    host.innerHTML = '';
+    (page.modules || []).forEach(function (mod, idx) {
+      if (mod.hidden) return;
+      var sec = document.createElement('section');
+      sec.className = 'mod mod-' + mod.type;
+      sec.setAttribute('data-idx', idx);
+      host.appendChild(sec);
+      paint(sec, mod);
+    });
+    syncTabs();
+    applySite();
+    syncPageTitle();
+  }
+
+  /* 置顶标题：叶麒圣-首页 / -日历 … */
+  function syncPageTitle() {
+    var page = currentPage();
+    var base = ((config.site || {}).title || '叶麒圣').replace(/\.*$/, '').replace(/\s+$/, '');
+    var label = (page && page.label) || '';
+    document.title = label ? base + '-' + label : base;
+  }
+
+  function refreshData() {
+    var page = currentPage();
+    var host = document.getElementById('page');
+    Array.prototype.forEach.call(host.children, function (sec) {
+      var idx = parseInt(sec.getAttribute('data-idx'), 10);
+      var mod = (page.modules || [])[idx];
+      if (!mod) return;
+      var def = MODULES[mod.type];
+      if (def && def.data) paint(sec, mod);
+    });
+  }
+
+  var ICONS = {
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg>',
+    calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M7.5 14h3M13.5 14h3M7.5 17.5h3M13.5 17.5h3"/></svg>',
+    report: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V9M10 20V4M16 20v-7M22 20H2"/></svg>',
+    works: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h7a3 3 0 0 1 3 3V21a2.5 2.5 0 0 0-2.5-2.5H4z"/><path d="M20 4.5h-3.5a3 3 0 0 0-3 3V21a2.5 2.5 0 0 1 2.5-2.5H20z"/></svg>',
+    overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>'
+  };
+
+  function syncTabs() {
+    var tabs = document.getElementById('tabs');
+    var pages = (config.pages || []).filter(function (p) { return !p.hidden; });
+    tabs.innerHTML = pages.map(function (p) {
+      return '<button class="tab' + (p.id === state.page ? ' is-active' : '') +
+        '" data-page="' + esc(p.id) + '" type="button">' +
+        '<span class="tab-ico">' + (ICONS[p.id] || ICONS.overview) + '</span>' +
+        '<span class="tab-label">' + esc(p.label || p.id) + '</span></button>';
+    }).join('');
+    Array.prototype.forEach.call(tabs.querySelectorAll('.tab'), function (b) {
+      b.addEventListener('click', function () {
+        location.hash = '#/' + b.getAttribute('data-page');
+      });
+    });
+  }
+
+  /* ================= 站点头部 ================= */
+  function applySite() {
+    var site = config.site || DEFAULTS.site || {};
+    var h1 = document.getElementById('site-title');
+
+    var siteName = SITE.name || '叶麒圣';
+    h1.innerHTML = '<span class="sh-kicker">' + esc(SITE.role || '音乐剧演员') + '</span>' +
+      '<span class="sh-row"><b class="sh-name">' + esc(siteName) + '</b>' +
+      '<i class="sh-suffix">演出日历</i></span>';
+    document.getElementById('site-sub').innerHTML =
+      '<span>制作@甜叶种植基地</span><span>更新至 ' + esc(META.updated_at || '—') + '</span>';
+
+    document.getElementById('site-foot-text').textContent = site.footer || '';
+    var metaNote = META.note || '';
+    document.getElementById('foot-meta').textContent =
+      (metaNote ? metaNote + ' · ' : '') + '最后更新 ' + (META.updated_at || '—');
+    if (site.accent) document.documentElement.style.setProperty('--accent', site.accent);
+  }
+
+  /* ================= 路由 ================= */
+  function parseQS(qs) {
+    var out = {};
+    (qs || '').split('&').forEach(function (kv) {
+      if (!kv) return;
+      var i = kv.indexOf('=');
+      var k = i >= 0 ? kv.slice(0, i) : kv;
+      var v = i >= 0 ? kv.slice(i + 1) : '';
+      out[k] = v.replace(/\+/g, ' ');
+    });
+    return out;
+  }
+
+  function resetFilters() {
+    state.q = '';
+    clearDateRange();
+    state.cities = []; state.types = []; state.scope = '';
+    state.limit = 60;
+    state.workJump = '';
+    state.dirWork = '';
+  }
+
+  function applyHash() {
+    var raw = decodeURIComponent((location.hash || '').replace(/^#\/?/, ''));
+    var qi = raw.indexOf('?');
+    var path = qi >= 0 ? raw.slice(0, qi) : raw;
+    var params = parseQS(qi >= 0 ? raw.slice(qi + 1) : '');
+    var prev = state.page;
+    var prevWork = state.workId;
+    var reset = true;
+    state.showId = '';
+
+    if (path.indexOf('record/') === 0) {
+      state.page = 'overview';
+      state.showId = path.slice(7);
+      state.workId = '';
+      reset = false;
+    } else if (path.indexOf('works/') === 0) {
+      state.page = 'works';
+      state.workId = path.slice(6);
+      reset = false;
+    } else if (path.indexOf('day/') === 0) {
+      var d = path.slice(4);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        state.page = 'calendar';
+        state.calYear = +d.slice(0, 4);
+        state.calMonth = +d.slice(5, 7);
+        state.calDay = d.slice(8, 10);
+        reset = false;
+      }
+    } else if (path.indexOf('show/') === 0) {
+      var title = path.slice(5);
+      var w = WORK_BY_TITLE[title];
+      state.page = 'works';
+      if (w) state.workId = w.id;
+      else { state.page = 'overview'; state.q = title; reset = false; }
+    } else if (path === 'annual' || path.indexOf('annual/') === 0) {
+      state.page = 'annual';
+      var ay = path.split('/')[1] || '';
+      state.annualYear = /^\d{4}$/.test(ay) ? ay : '';
+      reset = false;
+    } else {
+      var id = path;
+      var exists = (config.pages || []).some(function (p) { return p.id === id; }) || !!DIR_PAGES[id];
+      state.page = exists ? id : ((config.pages[0] || {}).id || 'home');
+      state.workId = '';
+    }
+
+    if (params.q) { state.q = params.q; state.limit = 60; }
+    else if (reset && (prev !== state.page || (state.page === 'overview' && !prevWork))) {
+      resetFilters();
+    }
+    /* 报告卡片跳转：口径 + 年份 / 月份，转换为开始—结束范围 */
+    if (params.scope && SCOPE_LABEL[params.scope]) state.scope = params.scope;
+    if (/^\d{4}$/.test(params.y || '')) {
+      state.fromY = params.y; state.fromM = /^\d{2}$/.test(params.m || '') ? params.m : '01';
+      state.toY = params.y; state.toM = /^\d{2}$/.test(params.m || '') ? params.m : '12';
+      state.limit = 60;
+    }
+    if (state.page === 'works' && params.wf) {
+      state.workFilter = params.wf;
+      state.workId = '';
+    }
+    if (state.page === 'report' && params.tab) {
+      state.reportTab = params.tab === 'total' ? 'total' : 'annual';
+    }
+
+    renderPage();
+    var anchor = params.anchor && document.getElementById(params.anchor);
+    if (anchor && anchor.scrollIntoView) {
+      anchor.scrollIntoView();
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  /* ================= 启动 ================= */
+  function boot() {
+    // 公开可通过链接访问，但告诉搜索引擎不要收录，避免陌生人搜索误入
+    if (!document.querySelector('meta[name="robots"]')) {
+      var m = document.createElement('meta');
+      m.name = 'robots';
+      m.content = 'noindex,nofollow';
+      document.head.appendChild(m);
+    }
+    // 移除底部「编辑版式」入口，全站不再展示
+    var footActions = document.querySelector('.foot-actions');
+    if (footActions) footActions.remove();
+    // 报告页筛选吸顶：按头部真实高度设置偏移
+    function syncHeadHeight() {
+      var head = document.querySelector('.site-head');
+      if (!head) return;
+      document.documentElement.style.setProperty('--head-h', head.offsetHeight + 'px');
+    }
+    syncHeadHeight();
+    window.addEventListener('resize', debounce(syncHeadHeight, 120));
+    /* 作品页筛选条固定在页顶（见 syncWorkBar） */
+    window.addEventListener('scroll', syncWorkBar, { passive: true });
+    window.addEventListener('resize', debounce(syncWorkBar, 120));
+    if (!location.hash) {
+      location.hash = '#/' + state.page;
+    } else {
+      applyHash();
+    }
+    window.addEventListener('hashchange', applyHash);
+    syncHeadHeight();
+    window.addEventListener('load', syncHeadHeight);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(syncHeadHeight);
+  }
+
+  /* ================= 对外接口 ================= */
+  window.APP = {
+    MODULES: MODULES,
+    config: function () { return config; },
+    setConfig: function (c) {
+      config = c;
+      if (!(config.version >= 3)) config.version = 3;
+      if (!(config.pages || []).some(function (p) { return p.id === state.page; })) {
+        state.page = (config.pages[0] || {}).id || 'home';
+      }
+      applySite();
+      renderPage();
+      location.hash = '#/' + state.page;
+    },
+    renderPage: renderPage,
+    refresh: refreshData,
+    saveLocal: function () {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); return true; }
+      catch (e) { return false; }
+    },
+    hasLocal: function () {
+      try { return !!localStorage.getItem(STORAGE_KEY); } catch (e) { return false; }
+    },
+    clearLocal: function () {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignore */ }
+    },
+    defaults: function () { return clone(DEFAULTS); },
+    state: state
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

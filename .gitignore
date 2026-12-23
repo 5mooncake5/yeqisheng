@@ -1,0 +1,22 @@
+# 临时与系统文件
+.DS_Store
+Thumbs.db
+*.log
+.tmp/
+.tmp/
+node_modules/
+
+# 部署临时文件
+.yqs_deploy_*/
+
+# 内部工作文件（本地保留，不上 GitHub）
+exports/
+tools/
+preview-options.html
+preview-themes.html
+preview-cloud.html
+
+# 编辑器/工具
+.vscode/
+.idea/
+*.swp
