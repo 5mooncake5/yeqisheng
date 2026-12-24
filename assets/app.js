@@ -1954,8 +1954,8 @@
         return '<span class="' + cls + ' no-img" role="img" aria-label="' + esc(w.title) + ' 海报与定妆照待补"></span>';
       }
       return '<span class="' + cls + ' has-img">' +
-        '<a class="poster-zoom" href="' + esc(imgUrl(hero)) + '" target="_blank" rel="noopener">' +
-        '<img src="' + esc(imgUrl(hero)) + '" alt="' + esc(w.title) + '" loading="lazy" onerror="this.remove()">' +
+        '<a class="poster-zoom" href="' + esc(imgUrl(hero, { medium: true })) + '" data-gallery="poster">' +
+        '<img src="' + esc(imgUrl(hero, { medium: true })) + '" alt="' + esc(w.title) + '" loading="lazy" onerror="this.remove()">' +
         '</a></span>';
     }
 
@@ -2112,7 +2112,7 @@
     var gallery = galleryItems.length
       ? '<div class="panel photo-panel"><div class="panel-head"><h2>图集<span class="count">' + galleryItems.length + '</span></h2></div><div class="photo-scroll">' +
         galleryItems.map(function (src, i) {
-          return '<a class="photo" href="' + esc(imgUrl(src, { medium: true })) + '" data-index="' + i + '" data-gallery="1">' +
+          return '<a class="photo" href="' + esc(imgUrl(src)) + '" data-index="' + i + '" data-gallery="1">' +
             '<img src="' + esc(imgUrl(src, { thumb: true })) + '" alt="' + esc(w.title) + ' 图集" loading="lazy" ' +
             'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'" ' +
             'onload="if(this.naturalWidth>this.naturalHeight)this.parentNode.classList.add(\'photo-landscape\')"></a>';
@@ -2167,7 +2167,7 @@
       '<span class="count">' + list.length + '</span></h2>' +
       '<em class="panel-sub"></em></div><div class="photo-grid">' +
       list.map(function (src, i) {
-        return '<a class="photo" href="' + esc(imgUrl(src, { medium: true })) + '" data-index="' + i + '" data-gallery="1">' +
+        return '<a class="photo" href="' + esc(imgUrl(src)) + '" data-index="' + i + '" data-gallery="1">' +
           '<img src="' + esc(imgUrl(src, { thumb: true })) + '" alt="' + esc(alt || title) + '" loading="lazy" ' +
           'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'" ' +
           'onload="if(this.naturalWidth>this.naturalHeight)this.parentNode.classList.add(\'photo-landscape\')"></a>';
@@ -2184,14 +2184,23 @@
     wrap.className = 'lb-wrap';
     wrap.innerHTML =
       '<div class="lb-nav lb-prev">‹</div>' +
-      '<img class="lb-img" src="" alt="">' +
+      '<div class="lb-loading">加载中…</div>' +
+      '<img class="lb-img" src="" alt="" style="opacity:0">' +
       '<div class="lb-nav lb-next">›</div>' +
       '<div class="lb-close">×</div>' +
       '<div class="lb-counter"></div>';
     document.body.appendChild(wrap);
     function show(i) {
       cur = (i + list.length) % list.length;
-      wrap.querySelector('.lb-img').src = list[cur];
+      var img = wrap.querySelector('.lb-img');
+      var loading = wrap.querySelector('.lb-loading');
+      img.style.opacity = 0;
+      loading.style.display = 'flex';
+      img.onload = function () {
+        img.style.opacity = 1;
+        loading.style.display = 'none';
+      };
+      img.src = list[cur];
       wrap.querySelector('.lb-counter').textContent = (cur + 1) + ' / ' + list.length;
     }
     links.forEach(function (a, i) {

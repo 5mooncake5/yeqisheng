@@ -761,7 +761,7 @@ main{
   gap:14px;
   margin-top:12px;
 }
-.poster.big{aspect-ratio:auto;width:100%;max-width:270px;margin:0 auto;background:var(--soft)}
+.poster.big{aspect-ratio:auto;width:100%;max-width:200px;margin:0 auto;background:var(--soft)}
 .poster-zoom{display:block}
 .poster.big>img{width:100%;height:auto;object-fit:contain}
 .photo-panel{margin-top:14px}
@@ -789,7 +789,17 @@ main{
   background:rgba(0,0,0,.92);align-items:center;justify-content:center;
 }
 .lb-wrap.open{display:flex}
-.lb-img{max-width:90vw;max-height:85vh;object-fit:contain;border-radius:8px}
+.lb-img{max-width:90vw;max-height:85vh;object-fit:contain;border-radius:8px;transition:opacity .3s}
+.lb-loading{
+  display:none;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  color:#fff;font-size:16px;letter-spacing:2px;
+}
+.lb-loading::after{
+  content:'';display:block;width:32px;height:32px;margin:12px auto 0;
+  border:3px solid rgba(255,255,255,.2);border-top-color:#fff;
+  border-radius:50%;animation:lb-spin .8s linear infinite;
+}
+@keyframes lb-spin{to{transform:rotate(360deg)}}
 .lb-nav{
   position:absolute;top:50%;transform:translateY(-50%);
   width:44px;height:44px;border-radius:50%;
