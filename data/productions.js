@@ -87,8 +87,8 @@ window.PRODUCTIONS_DATA = {
    "premiere": "2019-12-14",
    "finale": "2020-07-18",
    "shows": 10,
-   "poster": "",
-   "photos": ["works/w06/still-01.webp","works/w06/still-02.webp","works/w06/still-03.webp"],
+   "poster": "works/w06/poster-01.webp",
+   "photos": ["works/w06/still-02.webp","works/w06/still-03.webp"],
    "links": []
   },
   {
@@ -268,7 +268,7 @@ window.PRODUCTIONS_DATA = {
    "finale": "2027-01-29",
    "shows": 42,
    "poster": "works/w18/poster-01.webp",
-   "photos": ["works/w18/still-01.webp","works/w18/still-02.webp","works/w18/still-03.webp","works/w18/poster-01.webp","works/w18/poster-02.webp"],
+   "photos": ["works/w18/still-02.webp","works/w18/still-01.webp","works/w18/still-03.webp","works/w18/poster-01.webp","works/w18/poster-02.webp"],
    "links": []
   },
   {

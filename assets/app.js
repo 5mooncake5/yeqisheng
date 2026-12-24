@@ -27,8 +27,12 @@
     if (/^data:|^blob:/i.test(s)) return s;
     if (s.charAt(0) === '/') return s;
     var u = IMG_BASE + s;
-    /* 缩略图：图片名后加 .t（still-01.webp → still-01.t.webp），仅用于相对路径 */
+    /* 缩略图：图片名后加 .t（still-01.webp → still-01.t.webp） */
     if (opt && opt.thumb) u = u.replace(/\.(jpe?g|png|webp)$/i, '.t.$1');
+    /* 中等图：图片名后加 .m（still-01.webp → still-01.m.webp），用于 lightbox */
+    if (opt && opt.medium) u = u.replace(/\.(jpe?g|png|webp)$/i, '.m.$1');
+    /* 超小图：图片名后加 .s（still-01.webp → still-01.s.webp），用于日历 */
+    if (opt && opt.small) u = u.replace(/\.(jpe?g|png|webp)$/i, '.s.$1');
     return u;
   }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
@@ -445,7 +449,7 @@
       if (q) {
         var work = s.production && WORK_BY_ID[s.production];
         var castText = isStage(s) ? (s.cast || []).join(' ') : '';
-        var hay = [s.title, s.venue, s.role, s.tour, s.city, s.change_note, s.special,
+        var hay = [s.id, s.title, s.venue, s.role, s.tour, s.city, s.change_note, s.special,
           castText, work ? work.title : '']
           .filter(Boolean).join(' ').toLowerCase();
         if (hay.indexOf(q) === -1) return false;
@@ -714,8 +718,6 @@
           ['类型', s.type_raw],
           ['分类', s.category],
           ['城市', s.city],
-          ['参与人', (s.cast || []).join('、')],
-          ['变更说明', s.change_note],
           ['日期精度', precision]
         ]
       : [
@@ -723,30 +725,41 @@
           ['剧场', s.venue],
           ['分类', s.category],
           ['巡演', s.tour],
-          ['同场演员', (s.cast || []).join('、')],
-          ['变更说明', s.change_note],
           ['日期精度', precision]
         ];
     rows = rows.filter(function (r) { return r[1]; });
 
+    var fullRows = [
+      ['卡司', (s.cast || []).join('、')],
+      ['备注', s.change_note]
+    ].filter(function (r) { return r[1]; });
+
+    var heroPoster = (work && work.poster) ? work.poster : '';
+
     return '<div class="record-detail">' +
       '<a class="back-link" href="#/overview">‹ 返回总览</a>' +
-      '<div class="rd-hero">' +
-        '<p class="rd-date">' + esc(dateText) + (s.time ? ' · <b>' + esc(s.time) + '</b>' : '') + '</p>' +
-        '<p class="rd-code" title="素材按此编号命名">编号 ' + esc(s.id) + '</p>' +
-        '<h2 class="rd-title">' + (work ? '<a href="' + workHref(s) + '">' + esc(recTitle(s)) + '</a>' : esc(recTitle(s) || '未命名场次')) + '</h2>' +
-        (s.role ? '<p class="rd-role">饰 ' + esc(roleDisplay(s)) + '</p>' : '') +
-        '<div class="rd-tags">' + typeTag(s) +
-          specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }).join('') +
-          statusTag(s) + '</div>' +
+      '<div class="rd-hero' + (heroPoster ? ' has-poster' : '') + '">' +
+        (heroPoster ? '<a class="rd-poster" href="' + esc(workHref(s)) + '"><img src="' + esc(imgUrl(heroPoster, { thumb: true })) + '" alt="' + esc(work.title) + '海报" loading="lazy"></a>' : '') +
+        '<div class="rd-hero-text">' +
+          '<p class="rd-date">' + esc(dateText) + (s.time ? ' · <b>' + esc(s.time) + '</b>' : '') + '</p>' +
+          '<p class="rd-code" title="素材按此编号命名">编号 ' + esc(s.id) + '</p>' +
+          '<h2 class="rd-title">' + (work ? '<a href="' + workHref(s) + '">' + esc(recTitle(s)) + '</a>' : esc(recTitle(s) || '未命名场次')) + '</h2>' +
+          (s.role ? '<p class="rd-role">饰 ' + esc(roleDisplay(s)) + '</p>' : '') +
+          '<div class="rd-tags">' + typeTag(s) +
+            specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }).join('') +
+            statusTag(s) + '</div>' +
+        '</div>' +
       '</div>' +
       '<div class="panel"><h2>' + (isMedia ? '本条信息' : '本场信息') + '</h2>' +
         '<dl class="rd-grid">' + rows.map(function (r) {
           return '<div><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
         }).join('') + '</dl>' +
+        (fullRows.length ? '<dl class="rd-full">' + fullRows.map(function (r) {
+          return '<div><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+        }).join('') + '</dl>' : '') +
       '</div>' +
-      photosPanelHTML(s.photos, isMedia ? '现场 / 活动照片' : '本场照片', recTitle(s)) +
-      linksPanelHTML(s.links, isMedia ? '官方链接 / 相关平台' : '相关链接', '') +
+      photosPanelHTML(s.photos, '图片', recTitle(s)) +
+      linksPanelHTML(s.links, '相关链接', '') +
       (work ? '<div class="rd-more"><a class="btn" href="' + workHref(s) + '">查看作品档案 →</a></div>' : '') +
     '</div>';
   }
@@ -799,10 +812,11 @@
       label: '页面入口',
       render: function () {
         var list = [
-          ['#/calendar', '日历', '按月查看排期、倒计时与同场卡司', 'calendar'],
-          ['#/report', '报告', '年度 / 总报告，按已演场次统计', 'report'],
-          ['#/works', '作品', '舞台作品 + 音乐、MV、杂志与影视', 'work'],
-          ['#/overview', '总览', '全部记录检索与筛选', 'overview']
+          ['#/calendar', '日历', 'calendar'],
+          ['#/report', '报告', 'report'],
+          ['#/works', '作品', 'work'],
+          ['#/overview', '总览', 'overview'],
+          ['#/annual', '年终', 'annual']
         ];
         var icons = {
           calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M8 14h2M14 14h2M8 17h2"/>',
@@ -810,17 +824,13 @@
           work: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 5.5v14M8 7h8M8 10h6"/>',
           overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>'
         };
-        return '<div class="entry-grid">' + list.map(function (x) {
-          return '<a class="entry-card" href="' + x[0] + '" title="' + esc(x[1] + ' · ' + x[2]) + '">' +
-            '<i class="entry-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' + icons[x[3]] + '</svg></i>' +
-            '<span class="entry-text"><b>' + x[1] + '</b><span class="entry-desc">' + x[2] + '</span></span></a>';
-        }).join('') + '</div>' +
-        (annualEdition('') ?
-          '<a class="annual-card" href="#/annual" title="' + esc(ANNUAL_TITLE) + ' · 长图回顾">' +
-            '<img class="annual-thumb" src="' + esc(imgUrl(annualEdition('').thumb)) + '" alt="" loading="lazy">' +
-            '<span class="annual-text"><b>' + esc(ANNUAL_TITLE) + '</b><span>长图回顾 · 手机逐张下滑阅读</span></span>' +
-            '<span class="annual-arrow" aria-hidden="true">›</span>' +
-          '</a>' : '');
+        var annualIcon = annualEdition('') ? '<img src="' + esc(imgUrl(annualEdition('').thumb)) + '" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:12px">' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M5 5l14 14M19 5L5 19"/></svg>';
+        return '<div class="entry-grid entry-grid-5">' + list.map(function (x) {
+          var icon = x[2] === 'annual' ? annualIcon : '<svg viewBox="0 0 24 24" aria-hidden="true">' + icons[x[2]] + '</svg>';
+          return '<a class="entry-card entry-card-sm" href="' + x[0] + '" title="' + esc(x[1]) + '">' +
+            '<i class="entry-icon">' + icon + '</i>' +
+            '<span class="entry-text"><b>' + x[1] + '</b></span></a>';
+        }).join('') + '</div>';
       },
       /* 首页首次进入弹一次年终总结封面（每个会话只弹一次） */
       bind: function (root) {
@@ -1299,6 +1309,7 @@
           for (var i = 0; i < n; i++) h += rows[i].getBoundingClientRect().height;
           if (h > 0) box.style.maxHeight = Math.ceil(h) + 'px';
         });
+        initLightbox(root);
       }
     },
 
@@ -1376,6 +1387,7 @@
           state.limit += 80;
           refreshData();
         });
+        initLightbox(root);
       }
     },
 
@@ -2099,10 +2111,11 @@
     var galleryItems = (w.photos || []).filter(function (src) { return src !== heroSrc; });
     var gallery = galleryItems.length
       ? '<div class="panel photo-panel"><div class="panel-head"><h2>图集<span class="count">' + galleryItems.length + '</span></h2></div><div class="photo-scroll">' +
-        galleryItems.map(function (src) {
-          return '<a class="photo" href="' + esc(imgUrl(src)) + '" target="_blank" rel="noopener">' +
+        galleryItems.map(function (src, i) {
+          return '<a class="photo" href="' + esc(imgUrl(src, { medium: true })) + '" data-index="' + i + '" data-gallery="1">' +
             '<img src="' + esc(imgUrl(src, { thumb: true })) + '" alt="' + esc(w.title) + ' 图集" loading="lazy" ' +
-            'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'"></a>';
+            'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'" ' +
+            'onload="if(this.naturalWidth>this.naturalHeight)this.parentNode.classList.add(\'photo-landscape\')"></a>';
         }).join('') + '</div></div>'
       : '';
 
@@ -2152,12 +2165,52 @@
     if (!list || !list.length) return '';
     return '<div class="panel photo-panel"><div class="panel-head"><h2>' + esc(title) +
       '<span class="count">' + list.length + '</span></h2>' +
-      '<em class="panel-sub">点击查看大图</em></div><div class="photo-grid">' +
-      list.map(function (src) {
-        return '<a class="photo" href="' + esc(imgUrl(src)) + '" target="_blank" rel="noopener">' +
+      '<em class="panel-sub"></em></div><div class="photo-grid">' +
+      list.map(function (src, i) {
+        return '<a class="photo" href="' + esc(imgUrl(src, { medium: true })) + '" data-index="' + i + '" data-gallery="1">' +
           '<img src="' + esc(imgUrl(src, { thumb: true })) + '" alt="' + esc(alt || title) + '" loading="lazy" ' +
-          'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'"></a>';
+          'onerror="this.onerror=null;this.src=\'' + esc(imgUrl(src)) + '\'" ' +
+          'onload="if(this.naturalWidth>this.naturalHeight)this.parentNode.classList.add(\'photo-landscape\')"></a>';
       }).join('') + '</div></div>';
+  }
+
+  /* 内置 Lightbox：左右滑动切换大图 */
+  function initLightbox(root) {
+    var links = root.querySelectorAll('a[data-gallery="1"]');
+    if (!links.length) return;
+    var list = Array.prototype.map.call(links, function (a) { return a.href; });
+    var cur = 0;
+    var wrap = document.createElement('div');
+    wrap.className = 'lb-wrap';
+    wrap.innerHTML =
+      '<div class="lb-nav lb-prev">‹</div>' +
+      '<img class="lb-img" src="" alt="">' +
+      '<div class="lb-nav lb-next">›</div>' +
+      '<div class="lb-close">×</div>' +
+      '<div class="lb-counter"></div>';
+    document.body.appendChild(wrap);
+    function show(i) {
+      cur = (i + list.length) % list.length;
+      wrap.querySelector('.lb-img').src = list[cur];
+      wrap.querySelector('.lb-counter').textContent = (cur + 1) + ' / ' + list.length;
+    }
+    links.forEach(function (a, i) {
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        show(i);
+        wrap.classList.add('open');
+      });
+    });
+    wrap.querySelector('.lb-prev').addEventListener('click', function () { show(cur - 1); });
+    wrap.querySelector('.lb-next').addEventListener('click', function () { show(cur + 1); });
+    wrap.querySelector('.lb-close').addEventListener('click', function () { wrap.classList.remove('open'); });
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) wrap.classList.remove('open'); });
+    document.addEventListener('keydown', function (e) {
+      if (!wrap.classList.contains('open')) return;
+      if (e.key === 'ArrowLeft') show(cur - 1);
+      if (e.key === 'ArrowRight') show(cur + 1);
+      if (e.key === 'Escape') wrap.classList.remove('open');
+    });
   }
 
   /* 电影路演：按城市分组，表格列与「城市与剧场」一致（城市 / 日期 / 影院 / 场次） */
@@ -2247,7 +2300,7 @@
     var label = shortTitle(recTitle(s));
     var poster = s.photo || (s.category === '舞台演艺' ? (work && work.poster) : '');
     return '<span class="ev-poster ' + typeDot(s) + (poster ? ' has-img' : '') + '"' +
-      (poster ? ' style="background-image:url(' + esc(imgUrl(poster)) + ')"' : '') + '>' +
+      (poster ? ' style="background-image:url(' + esc(imgUrl(poster, { small: true })) + ')"' : '') + '>' +
       '<em>' + esc(label.slice(0, 6)) + '</em>' +
       (s.time ? '<i class="' + (isSpecialTime(s.time) ? 't-special' : '') + '">' + esc(s.time) + '</i>' : '') +
     '</span>';
