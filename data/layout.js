@@ -44,8 +44,7 @@ window.PAGE_CONFIG = {
       label: "作品",
       modules: [
         { type: "works", settings: {} },
-        { type: "music", settings: {} },
-        { type: "press", settings: {} }
+        { type: "music", settings: {} }
       ]
     },
     {
