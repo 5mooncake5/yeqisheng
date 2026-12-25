@@ -283,8 +283,8 @@
 
   var ACTUAL = SHOWS.filter(isActualShow);
   var ACTUAL_STAGE = ACTUAL.filter(isStage);
-  /* 已演出：日期不晚于今天（首页城市 / 起始年仍只按已演出计） */
-  var PERFORMED = ACTUAL_STAGE.filter(function (s) { return s.date <= TODAY; });
+  /* 已演出：早于今天（今天当天的演出等今天过去后才计入已演） */
+  var PERFORMED = ACTUAL_STAGE.filter(function (s) { return s.date < TODAY; });
   /* 报告口径：已公布排期也算，含今天之后才演的场次 */
   var REPORT_STAGE = ACTUAL_STAGE.filter(function (s) { return s.type === 'musical' || s.type === 'play'; });
   /* 音乐剧：以类型目录「舞台演艺-音乐剧」为准，音乐剧作品里的音乐会版不计入 */
@@ -314,7 +314,7 @@
     if (s.city) p.cities[s.city] = 1;
     if (s.venue) p.venues[s.venue] = 1;
     p.years[s.date.slice(0, 4)] = 1;
-    if (s.date > TODAY) { p.future++; return; }
+    if (s.date >= TODAY) { p.future++; return; }
     p.count++;
   });
 
@@ -333,6 +333,24 @@
 
   /* ================= 音乐作品清单 ================= */
   /* 演出记录里的音乐发行（OST / EP / 专辑 / MV）+ site.js 的人工补充，按标题去重 */
+  /* 音乐卡片：日期 | 歌名+简介同一行分两栏 | 制作简介第二行 */
+  function musicCardHTML(x) {
+    var s = x.s;
+    if (!s) return '';
+    var intro = s.full && s.full !== s.title ? s.full : '';
+    /* 制作简介尽量一行显示，放不下时从最近的 ； 后换行 */
+    var credit = s.change_note ? esc(s.change_note).replace(/；/g, '；<wbr>') : '';
+    return '<a class="ov-row music-card" href="' + recordHref(s) + '">' +
+      '<span class="ov-date"><b>' + esc(mdOf(s.date)) + '</b>' +
+        '<em class="ov-year">' + esc(s.date.slice(0, 4)) + '</em></span>' +
+      '<span class="ov-main">' +
+        '<span class="music-line"><b class="music-title">' + esc(x.title) + '</b>' +
+          (intro ? '<i class="music-intro">' + esc(intro) + '</i>' : '') + '</span>' +
+        (credit ? '<span class="music-credit">' + credit + '</span>' : '') +
+      '</span>' +
+    '</a>';
+  }
+
   function musicRows() {
     var out = [], seen = [];
     var GROUP = { '专辑': '专辑 / EP', 'EP': '单曲 / OST', 'OST': '单曲 / OST', 'MV': 'MV' };
@@ -350,10 +368,13 @@
       if (!key || dup(key)) return;
       seen.push(key);
       var songs = (s.songs || []).filter(Boolean);
+      /* note 顺序：曲目简介(full) · 制作简介(change_note) · 平台(venue) */
+      var intro = s.full && s.full !== s.title ? s.full : '';
       out.push({
         date: s.date, title: s.title, group: g, kind: s.type_raw,
         tag: s.type_raw === 'OST' ? 'OST' : '',
-        note: [songs.length ? '《' + songs.join('》《') + '》' : '', s.venue].filter(Boolean).join(' · ')
+        note: [intro, s.change_note, s.venue].filter(Boolean).join(' · '),
+        s: s
       });
     });
     var m = SITE.media || {};
@@ -515,6 +536,8 @@
     var work = s.production && WORK_BY_ID[s.production];
     /* 音乐剧沿用作品短名；其余（含话剧、音乐会、专访、刊物等）一律用 Excel【剧目】原文 */
     if (s.type === 'musical') return (work && work.title) || s.title || '';
+    /* 音乐发行：标题用歌名（s.title），简介（s.full）单独展示 */
+    if (s.category === '音乐发行') return s.title || s.full || '';
     return s.full || s.title || (work ? work.title : '');
   }
 
@@ -729,10 +752,18 @@
         ];
     rows = rows.filter(function (r) { return r[1]; });
 
-    var fullRows = [
-      ['卡司', (s.cast || []).join('、')],
-      ['备注', s.change_note]
-    ].filter(function (r) { return r[1]; });
+    var fullRows;
+    if (s.category === '音乐发行') {
+      /* 音乐发行：制作简介（曲目简介已在 hero 标题下方展示） */
+      fullRows = [
+        ['制作简介', s.change_note]
+      ].filter(function (r) { return r[1]; });
+    } else {
+      fullRows = [
+        ['卡司', (s.cast || []).join('、')],
+        ['备注', s.change_note]
+      ].filter(function (r) { return r[1]; });
+    }
 
     var heroPoster = (work && work.poster) ? work.poster : '';
 
@@ -744,6 +775,7 @@
           '<p class="rd-date">' + esc(dateText) + (s.time ? ' · <b>' + esc(s.time) + '</b>' : '') + '</p>' +
           '<p class="rd-code" title="素材按此编号命名">编号 ' + esc(s.id) + '</p>' +
           '<h2 class="rd-title">' + (work ? '<a href="' + workHref(s) + '">' + esc(recTitle(s)) + '</a>' : esc(recTitle(s) || '未命名场次')) + '</h2>' +
+          (s.category === '音乐发行' && s.full && s.full !== s.title ? '<p class="rd-intro">' + esc(s.full) + '</p>' : '') +
           (s.role ? '<p class="rd-role">饰 ' + esc(roleDisplay(s)) + '</p>' : '') +
           '<div class="rd-tags">' + typeTag(s) +
             specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }).join('') +
@@ -755,7 +787,11 @@
           return '<div><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
         }).join('') + '</dl>' +
         (fullRows.length ? '<dl class="rd-full">' + fullRows.map(function (r) {
-          return '<div><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+          /* 制作简介：每个 ； 后换行（音乐发行条目） */
+          var val = r[1];
+          if (r[0] === '制作简介') val = esc(val).replace(/；/g, '；<br>');
+          else val = esc(val);
+          return '<div><dt>' + esc(r[0]) + '</dt><dd>' + val + '</dd></div>';
         }).join('') + '</dl>' : '') +
       '</div>' +
       photosPanelHTML(s.photos, '图片', recTitle(s)) +
@@ -864,9 +900,9 @@
     recent: {
       label: '近期演出',
       render: function () {
-        var past = ACTUAL_STAGE.filter(function (s) { return s.date <= TODAY; }).slice(-3).reverse();
+        var past = ACTUAL_STAGE.filter(function (s) { return s.date < TODAY; }).slice(-3).reverse();
         /* 未演 3 场：倒序排，最近的一场贴着「今天」 */
-        var future = ACTUAL_STAGE.filter(function (s) { return s.date > TODAY; }).slice(0, 3).reverse();
+        var future = ACTUAL_STAGE.filter(function (s) { return s.date >= TODAY; }).slice(0, 3).reverse();
         if (!past.length && !future.length) return '';
         var now = toDate(TODAY);
         var nowRow = '<div class="tl-now"><span class="tl-now-k">今天</span>' +
@@ -955,20 +991,13 @@
     about: {
       label: '音乐作品与链接',
       render: function () {
-        var m = SITE.media || {};
-        var media = [];
-        (m.album || []).forEach(function (x) { media.push(['专辑', x.title, x.date, x.note, x.role]); });
-        (m.single || []).forEach(function (x) { media.push(['单曲', x.title, x.date, x.note, x.role]); });
-        (m.lyric || []).forEach(function (x) { media.push(['作词', x.title, '', x.note, x.role]); });
-        (m.mv || []).forEach(function (x) { media.push(['MV', x.title, '', [x.role, x.note].filter(Boolean).join(' · '), '']); });
+        var rows = musicRows();
+        /* 首页只展示最新 10 条，其余滚动查看 */
+        var shown = rows.slice(0, 10);
         var notes = (SITE.notes || []).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('');
-        return '<div class="panel"><h2>音乐作品</h2>' +
-          (media.length ? '<div class="media-list">' + media.map(function (x) {
-            return '<div class="media-row"><span class="tag gray">' + esc(x[0]) + '</span>' +
-              '<b>' + esc(x[1]) + '</b><span>' + esc(x[2] ? fmtDate(x[2]) : '') + '</span><em>' +
-              esc([x[4], x[3]].filter(Boolean).join(' · ')) + '</em></div>';
-          }).join('') + '</div>' : '') +
-          (m.note ? '<p class="panel-note">' + esc(m.note) + '</p>' : '') +
+        return '<div class="panel"><h2>音乐作品' +
+          (rows.length > 10 ? '<span class="count">' + rows.length + '</span>' : '') + '</h2>' +
+          (shown.length ? '<div class="music-scroll">' + shown.map(musicCardHTML).join('') + '</div>' : '') +
           '<h2 class="mt">数据说明</h2><ul class="notes">' + notes + '</ul></div>';
       }
     },
@@ -1242,7 +1271,7 @@
         ];
         /* 第二行：只跳到页面里对应的卡片，不替换整页内容；四字标签拆成两行 */
         var filters2 = [
-          ['music', '音乐作品'], ['press', '杂志拍摄'], ['媒体宣传', '媒体宣传'],
+          ['music', '音乐作品'], ['媒体宣传', '媒体宣传'],
           ['线下宣发', '线下宣发'], ['文娱盛典', '文娱盛典'], ['图文刊物', '图文刊物'],
           ['品牌商务', '品牌商务']
         ];
@@ -1331,35 +1360,9 @@
           '<em class="panel-sub">专辑 · 单曲 · OST · 作词 · MV</em></div>' +
           groups.map(function (g) {
             return '<div class="media-group"><h3>' + esc(g[0]) + '</h3>' +
-              '<div class="music-list">' + g[1].map(function (x) {
-                var sub = [x.tag, x.note].filter(Boolean).join(' · ');
-                return '<div class="music-row">' +
-                  '<span class="music-date">' + esc(x.date ? fmtDate(x.date, '.') : '—') + '</span>' +
-                  '<span class="music-main"><b>' + esc(x.title || '') + '</b>' +
-                    (sub ? '<i>' + esc(sub) + '</i>' : '') + '</span>' +
-                  '<span class="music-tag">' + esc(x.kind || g[0]) + '</span>' +
-                '</div>';
-              }).join('') + '</div></div>';
+              '<div class="music-scroll">' + g[1].map(musicCardHTML).join('') + '</div></div>';
           }).join('') +
-          '<p class="panel-note">按发行时间倒序；曲目与平台信息以音乐平台 / 官方公告为准。</p></div>';
-      }
-    },
-
-    /* ---------- 杂志 / 拍摄 ---------- */
-    press: {
-      label: '杂志与拍摄',
-      data: true,
-      render: function () {
-        if (state.workId) return '';
-        var list = SITE.press || [];
-        if (!list.length) return '';
-        return '<div class="panel" id="sec-press"><div class="panel-head"><h2>杂志与拍摄</h2>' +
-          '<em class="panel-sub">封面 · 内页 · 电子刊</em></div>' +
-          '<div class="press-grid">' + list.map(function (p) {
-            return '<div class="press-card"><b>' + esc(p.title || '') + '</b>' +
-              '<span>' + esc([p.date, p.note].filter(Boolean).join(' · ')) + '</span></div>';
-          }).join('') + '</div>' +
-          '<p class="panel-note">杂志与拍摄记录持续补充中，欢迎提供刊期与图源。</p></div>';
+          '<p class="panel-note">按发行时间倒序；曲目与制作信息以音乐平台 / 官方公告为准。</p></div>';
       }
     },
 
@@ -1993,7 +1996,7 @@
     var venueN = Object.keys(st.venues).length;
     var shows = ACTUAL_STAGE.filter(function (s) { return s.production === w.id; })
       .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
-    var performedShows = shows.filter(function (s) { return s.date <= TODAY; });
+    var performedShows = shows.filter(function (s) { return s.date < TODAY; });
     var futureN = shows.length - performedShows.length;
     var firstAll = shows.length ? shows[shows.length - 1].date : '';
     var lastAll = shows.length ? shows[0].date : '';
@@ -2439,7 +2442,7 @@
     }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
     var online = SHOWS.filter(function (s) {
       return isActualShow(s) && !isStage(s) && s.category === '音乐发行' &&
-        s.date.slice(0, 4) === y && s.date <= TODAY;
+        s.date.slice(0, 4) === y && s.date < TODAY;
     }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
     /* 顶部卡片：统一口径——舞台演艺 + 音乐现场（音乐现场不含彩蛋、声音出演） */
     var base = ACTUAL.filter(function (s) {

@@ -1340,6 +1340,17 @@ main{
 .music-list{margin-top:2px}
 .music-row{display:flex;align-items:flex-start;gap:8px;padding:9px 0;border-top:1px solid var(--line);min-width:0}
 .music-row:first-child{border-top:0}
+/* 滚动容器：最多 10 条可见，超出滚动 */
+.music-scroll{max-height:380px;overflow-y:auto;min-width:0}
+/* 音乐卡片：日期列 + 主内容列（歌名粗体+简介灰色小字同一行分两栏，制作简介第二行） */
+.music-card{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid var(--line);min-width:0;text-decoration:none;color:inherit}
+.music-card:first-child{border-top:0}
+.music-card:hover .music-title{color:var(--accent)}
+.music-card .ov-date{flex:0 0 54px}
+.music-line{display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap}
+.music-title{font-size:13px;font-weight:600;line-height:1.35;white-space:nowrap}
+.music-intro{font-style:normal;font-size:11px;color:var(--ink-4);line-height:1.35;overflow-wrap:anywhere;min-width:0;text-align:right;flex:1;text-align-last:right}
+.music-credit{display:block;font-size:10px;color:var(--ink-3);line-height:1.45;margin-top:2px;overflow-wrap:anywhere}
 .music-date{
   flex:0 0 62px;
   font-size:10.5px;
@@ -1364,6 +1375,11 @@ main{
   line-height:1.5;
   margin-top:1px;
   overflow-wrap:anywhere;
+}
+.music-main .music-credit{
+  color:var(--ink-4);
+  font-size:10px;
+  margin-top:2px;
 }
 .music-tag{
   flex:0 0 auto;
@@ -1832,6 +1848,7 @@ main{
 .rd-date b{color:var(--ink);font-weight:700}
 .rd-title{margin:0;font-family:var(--serif);font-size:24px;line-height:1.3}
 .rd-title a{color:inherit;text-decoration:none}
+.rd-intro{margin:4px 0 0;font-size:13px;color:var(--ink-3);line-height:1.4}
 .rd-role{margin:5px 0 0;font-size:11.5px;color:var(--ink-2)}
 .rd-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
 .rd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;margin:10px 0 0;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
