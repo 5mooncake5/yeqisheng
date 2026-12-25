@@ -995,10 +995,20 @@
         /* 首页只展示最新 10 条，其余滚动查看 */
         var shown = rows.slice(0, 10);
         var notes = (SITE.notes || []).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('');
-        return '<div class="panel"><h2>音乐作品' +
-          (rows.length > 10 ? '<span class="count">' + rows.length + '</span>' : '') + '</h2>' +
+        return '<div class="panel"><div class="panel-head"><h2>音乐作品' +
+          (rows.length > 10 ? '<span class="count">' + rows.length + '</span>' : '') +
+          '<a class="more" href="#/works" data-jump="music">全部音乐作品 →</a></h2></div>' +
           (shown.length ? '<div class="music-scroll">' + shown.map(musicCardHTML).join('') + '</div>' : '') +
           '<h2 class="mt">数据说明</h2><ul class="notes">' + notes + '</ul></div>';
+      },
+      bind: function (root) {
+        var link = root.querySelector('[data-jump]');
+        if (link) link.addEventListener('click', function (e) {
+          e.preventDefault();
+          state.workJump = link.getAttribute('data-jump');
+          state.page = 'works';
+          refreshData();
+        });
       }
     },
 
@@ -1329,6 +1339,12 @@
         });
         var bar = root.querySelector('.work-filters');
         if (bar) mountWorkBar(bar);
+        /* 从首页跳转过来时滚动到对应板块 */
+        if (state.workJump) {
+          var target = root.querySelector('#sec-' + state.workJump);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          state.workJump = '';
+        }
         /* 城市与剧场：按实际行高裁到「表头 + 7 行」，其余滚动查看 */
         root.querySelectorAll('.place-scroll[data-rows]').forEach(function (box) {
           var rows = box.querySelectorAll('tbody tr');
