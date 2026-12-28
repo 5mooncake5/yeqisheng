@@ -336,7 +336,7 @@ main{
 .kpi-group .kpi span{font-size:10.5px;line-height:1.25}
 
 /* 已选筛选条件：可逐个删除 */
-.f-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
+.f-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;max-height:64px;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .f-chips.is-empty{display:none}
 .f-chip{
   display:inline-flex;align-items:center;gap:5px;max-width:100%;
@@ -1009,6 +1009,7 @@ main{
 }
 .cp-item em{font-style:normal;font-size:9.5px;color:var(--ink-3);font-variant-numeric:tabular-nums}
 .cp-item.is-sel{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.cp-all{border-bottom:1px solid var(--line,#e5e3dd);font-weight:600;color:var(--accent)}
 .cp-city .cp-item.is-sel{background:var(--accent-soft);color:var(--accent)}
 .cp-item:active{background:var(--soft)}
 
@@ -1461,7 +1462,7 @@ main{
 }
 
 .map-wrap{margin-top:6px}
-.map{width:100%;max-width:560px;height:auto;display:block;margin:0 auto}
+.map{width:100%;max-width:480px;height:auto;display:block;margin:0 auto;aspect-ratio:793/660}
 .map-land path{fill:#e9e7e0;stroke:#fff;stroke-width:.8}
 .map-bubbles circle{fill:rgba(125,139,122,.26);stroke:var(--accent);stroke-width:1.2}
 .map-bubbles g.is-key circle{fill:rgba(138,154,134,.34);stroke:var(--leaf)}
@@ -1493,7 +1494,7 @@ main{
 }
 .map-legend em{font-style:normal;margin-right:6px}
 
-.costars{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.costars{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px;max-height:168px;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .cast-chip{
   font-size:11px;
   padding:3px 9px;
@@ -2016,6 +2017,17 @@ main{
 .an-slide{display:none;height:100%;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .an-slide.is-on{display:block}
 .an-slide img{display:block;width:100%;height:auto;background:#171716}
+.an-loading{
+  display:flex;align-items:center;justify-content:center;
+  padding:60px 20px;font-size:13px;color:#888;
+}
+.an-loading::before{
+  content:"";width:18px;height:18px;margin-right:8px;
+  border:2px solid #555;border-top-color:#aaa;border-radius:50%;
+  animation:an-spin .8s linear infinite;
+}
+.an-slide.is-loaded .an-loading{display:none}
+@keyframes an-spin{to{transform:rotate(360deg)}}
 .an-bot{
   flex:0 0 auto;display:flex;align-items:center;justify-content:center;gap:14px;
   padding:8px 14px calc(10px + env(safe-area-inset-bottom));

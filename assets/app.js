@@ -353,7 +353,7 @@
 
   function musicRows() {
     var out = [], seen = [];
-    var GROUP = { '专辑': '专辑 / EP', 'EP': '单曲 / OST', 'OST': '单曲 / OST', 'MV': 'MV' };
+    var GROUP = { '专辑': '专辑 / EP', 'EP': '单曲 / OST', 'OST': '单曲 / OST', '宣传曲': '单曲 / OST', 'MV': 'MV' };
     /* 同一条目在不同来源写法不同（《星与光》/ 电视剧《以爱为营》插曲《星与光》），
        标题互相包含即视为重复，保留先入的更完整写法 */
     function dup(key) {
@@ -991,14 +991,17 @@
     about: {
       label: '音乐作品与链接',
       render: function () {
-        var rows = musicRows();
-        /* 首页只展示最新 10 条，其余滚动查看 */
-        var shown = rows.slice(0, 10);
+        /* 首页代表作品：固定 9 首 */
+        var picks = ['s1275', 's0823', 's1034', 's0860', 's0330', 's1284', 's1023', 's1059', 's0682'];
+        var list = picks.map(function (id) {
+          var s = SHOWS.find(function (x) { return x.id === id; });
+          if (!s) return null;
+          return { date: s.date, title: s.title, group: '', kind: s.type_raw, intro: s.full, credit: s.change_note, s: s };
+        }).filter(Boolean);
         var notes = (SITE.notes || []).map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('');
-        return '<div class="panel"><div class="panel-head"><h2>音乐作品' +
-          (rows.length > 10 ? '<span class="count">' + rows.length + '</span>' : '') +
-          '<a class="more" href="#/works" data-jump="music">全部音乐作品 →</a></h2></div>' +
-          (shown.length ? '<div class="music-scroll">' + shown.map(musicCardHTML).join('') + '</div>' : '') +
+        return '<div class="panel"><div class="panel-head"><h2>音乐作品</h2>' +
+          '<a class="more" href="#/works" data-jump="music">全部音乐作品 →</a></div>' +
+          list.map(musicCardHTML).join('') +
           '<h2 class="mt">数据说明</h2><ul class="notes">' + notes + '</ul></div>';
       },
       bind: function (root) {
@@ -1545,8 +1548,9 @@
         var n = ed.pages.length;
         var slides = ed.pages.map(function (src, i) {
           return '<section class="an-slide' + (i === 0 ? ' is-on' : '') + '" data-i="' + i + '">' +
+            '<div class="an-loading">加载中…</div>' +
             '<img src="' + esc(imgUrl(src)) + '" alt="' + esc(ed.year + ' ' + ANNUAL_TITLE) + ' 第 ' + (i + 1) + ' 张"' +
-            (i ? ' loading="lazy"' : '') + ' onerror="this.remove()">' +
+            (i ? ' loading="lazy"' : '') + ' onload="this.parentNode.classList.add(\'is-loaded\')" onerror="this.remove()">' +
           '</section>';
         }).join('');
         var dots = ed.pages.map(function (_, i) {
@@ -2670,16 +2674,13 @@
       '</div>' +
       '<div class="panel"><h2>年度场次</h2>' + yearChart(years.slice().sort(function (a, b) { return a.k - b.k; })) + '</div>' +
       barPanel('作品场次', titles, titles.length, ' 场', '', true) +
-      '<div class="panel" id="city-map"><div class="panel-head"><h2>Top 10 城市</h2><em class="panel-sub">圆面积 = 演出场次</em></div>' +
-        cityMapHTML() + '</div>' +
+      '<div class="panel" id="city-map"><div class="panel-head"><h2>Top 10 城市</h2><em class="panel-sub">圆面积 = 演出场次 · 随时间筛选变化</em></div>' +
+        cityMapHTML(base) + '</div>' +
       '<div class="panel panel-cloud"><h2>角色词云</h2>' + roleCloud(list, 30) + '</div>' +
       '<div class="panel"><div class="panel-head"><h2>合作演员索引</h2><em class="panel-sub">点击姓名检索全部记录（含取消 / 延期）</em></div>' +
         castChipsFold(costars, 10) + '</div>' +
-      '<div class="panel"><div class="panel-head"><h2>年度 × 月度热力图</h2>' +
-        '<em class="panel-sub">' + esc(workSub) + '</em></div>' + heatmapHTML(workList) + '</div>' +
       mediaPanelHTML(mediaList, '媒体与活动', '所选时间范围内的专访 · 采访 · 综艺 · 刊物 · 宣发') +
       '<p class="panel-note">口径：统计音乐剧与话剧的全部已公布场次（含已公布、尚未演出的排期），音乐会 / 节目 / 影视不计入；' +
-        '热力图则包含全部有记录的工作（演出、媒体、活动、发行），仅去掉已取消 / 延期的原记录；' +
         '演出记录自 2013 年起收录，早期场次可能不全，' +
         '因此全站不提供「累计总场次」，只看逐年与单部作品数字。</p>';
   }
@@ -2768,28 +2769,50 @@
       cells + '</svg></div>';
   }
 
-  /* 地图固定展示全部已公布演出的 Top 10 城市，不随报告时间筛选变化 */
-  function cityMapHTML() {
-    var rows = tally(REPORT, function (s) { return s.city; }).slice(0, 10);
+  /* Top 10 城市气泡图：数据随传入列表变化（总报告已按时间筛选） */
+  function cityMapHTML(list) {
+    var rows = tally(list || REPORT, function (s) { return s.city; }).slice(0, 10);
     if (!rows.length || !GEO.paths.length) return '<div class="empty">暂无城市数据</div>';
     var max = rows[0].v;
-    var anchors = { '哈尔滨': 'end', '东莞': 'end', '南京': 'end', '成都': 'end', '重庆': 'end', '北京': 'end' };
-    var dys = { '上海': 6, '北京': -6, '哈尔滨': 4, '东莞': -8, '深圳': 28, '南京': -24, '成都': -8, '福州': 14, '重庆': 16, '武汉': 28 };
+    /* 邻近城市标签错开方向，避免文字重叠 */
+    var labelPos = {
+      '上海': 'bottom', '苏州': 'left', '无锡': 'left', '南通': 'left',
+      '南京': 'right', '杭州': 'bottom', '宁波': 'bottom', '常州': 'left',
+      '北京': 'top', '天津': 'right', '哈尔滨': 'top', '沈阳': 'right',
+      '深圳': 'bottom', '东莞': 'left', '广州': 'left', '佛山': 'left',
+      '成都': 'left', '重庆': 'left', '武汉': 'right', '长沙': 'bottom',
+      '西安': 'left', '青岛': 'top', '厦门': 'right', '福州': 'right',
+      '合肥': 'top', '郑州': 'top', '济南': 'top', '潍坊': 'top',
+      '淄博': 'top', '秦皇岛': 'top', '廊坊': 'left', '鄂尔多斯': 'top',
+      '温岭': 'bottom', '湖州': 'left', '衢州': 'bottom', '泉州': 'right'
+    };
     var paths = GEO.paths.map(function (d) { return '<path d="' + d + '"/>'; }).join('');
     var bubbles = rows.map(function (r) {
       var c = GEO.cities[r.k];
       if (!c) return '';
+      var cx = +c.x, cy = +c.y;
       var rad = 4 + Math.sqrt(r.v / max) * 30;
-      var anchor = anchors[r.k] || c.anchor || 'start';
-      var lx = c.x + (anchor === 'start' ? rad + (r.k === '上海' ? 8 : 5) : -(rad + 5));
-      var ly = c.y + (dys[r.k] || 4);
+      var pos = labelPos[r.k] || 'right';
+      var lx, ly, anchor, line;
+      /* 指示线终点（标签位置），从气泡边缘延伸出去 */
+      if (pos === 'bottom') { lx = cx; ly = cy + rad + 28; anchor = 'middle'; }
+      else if (pos === 'top') { lx = cx; ly = cy - rad - 20; anchor = 'middle'; }
+      else if (pos === 'left') { lx = cx - rad - 50; ly = cy; anchor = 'end'; }
+      else { lx = cx + rad + 50; ly = cy; anchor = 'start'; }
+      /* 从气泡边缘到标签的指示线 */
+      var ex, ey;
+      if (pos === 'bottom') { ex = cx; ey = cy + rad + 2; }
+      else if (pos === 'top') { ex = cx; ey = cy - rad - 2; }
+      else if (pos === 'left') { ex = cx - rad - 2; ey = cy; }
+      else { ex = cx + rad + 2; ey = cy; }
+      line = '<line x1="' + ex.toFixed(1) + '" y1="' + ey.toFixed(1) +
+        '" x2="' + lx.toFixed(1) + '" y2="' + ly.toFixed(1) + '" stroke="var(--ink-3)" stroke-width="0.6"/>';
       return '<g class="bub' + (r.k === '上海' ? ' is-key' : '') + '"><title>' + esc(r.k + ' · ' + r.v + ' 场') + '</title>' +
-        '<circle cx="' + c.x + '" cy="' + c.y + '" r="' + rad.toFixed(1) + '"/>' +
+        '<circle cx="' + cx + '" cy="' + cy + '" r="' + rad.toFixed(1) + '"/>' +
+        line +
         '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="' + anchor + '">' +
           esc(r.k) + '<tspan class="bub-n" dx="3">' + r.v + '</tspan></text></g>';
     }).join('');
-    var sum = rows.reduce(function (a, r) { return a + r.v; }, 0);
-    var share = REPORT.length ? Math.round(sum / REPORT.length * 100) : 0;
     return '<div class="map-wrap"><svg class="map" viewBox="' + esc(GEO.viewBox) + '" role="img" aria-label="城市演出场次气泡图">' +
       '<g class="map-land">' + paths + '</g><g class="map-bubbles">' + bubbles + '</g></svg></div>';
   }
@@ -2954,16 +2977,11 @@
   /* 只显示前 n 位，其余收进「展开」 */
   function castChipsFold(rows, n) {
     if (!rows.length) return '<div class="empty">暂无同场演员数据</div>';
-    function chips(arr) {
-      return '<div class="costars">' + arr.map(function (r) {
-        return '<a class="cast-chip" href="#/overview?q=' + encodeURIComponent(r.k) + '">' +
-          esc(r.k) + '<b>' + r.v + '</b></a>';
-      }).join('') + '</div>';
-    }
-    var top = rows.slice(0, n), rest = rows.slice(n);
-    return chips(top) +
-      (rest.length ? '<details class="cast-more"><summary>展开其余 ' + rest.length + ' 位同场演员</summary>' +
-        chips(rest) + '</details>' : '');
+    /* 不再折叠，全部放入同一容器，靠 CSS max-height + 卡片内滑动 */
+    return '<div class="costars">' + rows.map(function (r) {
+      return '<a class="cast-chip" href="#/overview?q=' + encodeURIComponent(r.k) + '">' +
+        esc(r.k) + '<b>' + r.v + '</b></a>';
+    }).join('') + '</div>';
   }
 
   function heatmapHTML(list) {
@@ -3146,13 +3164,19 @@
     function renderRight() {
       var sel = opts.selected();
       var items = opts.getRights(leftVal);
-      rightUl.innerHTML = items.length ? items.map(function (it) {
+      /* 全选本类：选中当前大类下所有未选中项 */
+      var allVals = items.map(function (it) { return it.val; });
+      var allOn = allVals.length && allVals.every(function (v) { return sel.indexOf(v) >= 0; });
+      var html = '<li class="cp-item cp-all' + (allOn ? ' is-sel' : '') + '" data-all="1">' +
+        '<span>全选本类</span><span class="cp-num">' + (allOn ? '<i class="cp-ck">✓</i>' : '') + '</span></li>';
+      html += items.length ? items.map(function (it) {
         var on = sel.indexOf(it.val) >= 0;
         return '<li class="' + itemCls(on) + '" data-val="' + esc(it.val) + '">' +
           '<span>' + esc(it.label) + '</span>' +
           '<span class="cp-num">' + (it.count != null ? '<em>' + it.count + '</em>' : '') +
           (on ? '<i class="cp-ck">✓</i>' : '') + '</span></li>';
       }).join('') : '<li class="cp-empty">暂无可选项</li>';
+      rightUl.innerHTML = html;
     }
     function sync() {
       var sp = btn.querySelector('span');
@@ -3178,7 +3202,26 @@
     rightUl.addEventListener('click', function (e) {
       var li = e.target.closest('.cp-item');
       if (!li) return;
-      opts.onToggle(li.getAttribute('data-val') || '');
+      if (li.getAttribute('data-all')) {
+        /* 全选/取消全选当前大类下所有类型 */
+        var items = opts.getRights(leftVal);
+        var allVals = items.map(function (it) { return it.val; });
+        var sel = opts.selected();
+        var allOn = allVals.length && allVals.every(function (v) { return sel.indexOf(v) >= 0; });
+        if (allOn) {
+          allVals.forEach(function (v) {
+            var i = sel.indexOf(v);
+            if (i >= 0) sel.splice(i, 1);
+          });
+        } else {
+          allVals.forEach(function (v) {
+            if (sel.indexOf(v) < 0) sel.push(v);
+          });
+        }
+        state.limit = 60;
+      } else {
+        opts.onToggle(li.getAttribute('data-val') || '');
+      }
       sync();
       if (opts.after) opts.after();
       refreshData();
