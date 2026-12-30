@@ -271,7 +271,6 @@
   function defaultSettings(type) {
     if (type === 'timeline') return { order: 'desc' };
     if (type === 'stats') return { topN: 12 };
-    if (type === 'heatmap') return { showYear: '1' };
     if (type === 'note') return { text: '在这里写一段说明。' };
     return {};
   }

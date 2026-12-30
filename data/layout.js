@@ -5,7 +5,7 @@ window.PAGE_CONFIG = {
   version: 3,
 
   site: {
-    title: "叶麒圣",
+    title: "叶麒圣演出档案",
     subtitle: "音乐剧演员 · 2013 年至今 · {cities} 座城市 · 更新至 {updated}",
     footer: "本页为个人演出记录整理，场次以演出记录为准，作品信息以百科 / 主办方官方公告为准。",
     accent: "#6f8474"
@@ -28,8 +28,7 @@ window.PAGE_CONFIG = {
       id: "calendar",
       label: "日历",
       modules: [
-        { type: "cal", settings: {} },
-        { type: "note", settings: { text: "日历按场次日期排布，日期旁标注法定节假日（休）与调休补班（班），周末日期为蓝色。已取消 / 延期的原场次灰显。本页只做信息展示，不提供购票跳转；点单场可进入作品详情，「加入日程」会下载 .ics 文件，可导入手机系统日历。" } }
+        { type: "cal", settings: {} }
       ]
     },
     {
@@ -43,8 +42,7 @@ window.PAGE_CONFIG = {
       id: "works",
       label: "作品",
       modules: [
-        { type: "works", settings: {} },
-        { type: "music", settings: {} }
+        { type: "works", settings: {} }
       ]
     },
     {
