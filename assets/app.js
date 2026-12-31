@@ -145,19 +145,87 @@
     }
     return esc(label);
   }
-  /* 人工修正轮次：saoju 把同一巡演里同城的多次驻演合并成一轮时，这里拆开或改名 */
+  /* 人工修正轮次：saoju 把同一巡演里同城的多次驻演合并成一轮时，这里拆开或改名；
+     也可以用来补充 saoju 缺失的轮次（按日期区间直接匹配所有场次） */
   var ROUND_FIX = {
     'w25|上海': [
       { from: '2024-12-24', to: '2025-01-12', name: '上海首轮' },
       { from: '2025-12-23', to: '2026-01-04', name: '上海二轮' }
+    ],
+    /* 沉默的真相：saoju 只记录了四轮/五轮及之后，前三轮缺失，这里补全 */
+    'w29|上海': [
+      { from: '2021-09-12', to: '2021-09-12', name: '预演' },
+      { from: '2021-09-19', to: '2021-10-31', name: '上海一轮' },
+      { from: '2021-12-31', to: '2022-01-22', name: '上海二轮' },
+      { from: '2022-09-22', to: '2022-10-16', name: '上海三轮' },
+      { from: '2022-12-08', to: '2023-01-02', name: '上海四轮' },
+      { from: '2023-09-28', to: '2023-10-22', name: '上海五轮' },
+      { from: '2024-04-26', to: '2024-05-05', name: '2024演出' },
+      { from: '2024-09-27', to: '2024-10-07', name: '2024演出', full: true }
+    ],
+    /* 以下作品：预演/试演场单独拆出 */
+    'w01|东莞': [
+      { from: '2013-04-15', to: '2013-04-15', name: '预演' }
+    ],
+    'w02|东莞': [
+      { from: '2015-05-29', to: '2015-06-06', name: '试演' }
+    ],
+    'w03|东莞': [
+      { from: '2017-04-21', to: '2017-04-27', name: '试演' }
+    ],
+    'w12|上海': [
+      { from: '2021-11-13', to: '2021-11-13', name: '预演' }
+    ],
+    'w22|北京': [
+      { from: '2024-08-03', to: '2024-08-03', name: '预演' }
+    ],
+    /* 以下：saoju 把同城不同剧场合并成同一轮，拆开 */
+    'w07|上海': [
+      { from: '2020-08-15', to: '2020-08-15', name: '文化广场户外舞台' },
+      { from: '2020-08-29', to: '2022-09-15', name: '星空间1号' },
+      { from: '2024-08-13', to: '2024-08-13', name: '前滩31', full: true }
+    ],
+    'w18|苏州': [
+      { from: '2024-01-28', to: '2024-01-28', name: '苏州湾大剧院' },
+      { from: '2025-01-19', to: '2025-01-19', name: '苏州湾大剧院' },
+      { from: '2025-10-26', to: '2025-10-26', name: '苏州湾大剧院' },
+      { from: '2025-12-21', to: '2025-12-21', name: '苏州狮山大剧院', full: true }
+    ],
+    'w19|上海': [
+      { from: '2023-08-18', to: '2023-09-24', name: '人民大舞台' },
+      { from: '2024-01-20', to: '2024-02-08', name: '人民大舞台' },
+      { from: '2024-08-27', to: '2024-08-28', name: '人民大舞台' },
+      { from: '2025-05-31', to: '2025-06-01', name: '上海大剧院' },
+      { from: '2025-10-04', to: '2025-10-04', name: '黄浦文化中心' },
+      { from: '2026-04-30', to: '2026-05-03', name: '黄浦文化中心', full: true }
+    ],
+    'w21|上海': [
+      { from: '2024-06-05', to: '2024-06-08', name: '上海大剧院' },
+      { from: '2024-12-28', to: '2024-12-29', name: '北外滩友邦大剧院' },
+      { from: '2025-04-12', to: '2025-04-19', name: '上海大剧院' },
+      { from: '2025-12-13', to: '2025-12-17', name: '上海西岸大剧院' },
+      { from: '2026-03-28', to: '2026-03-29', name: '上海文化广场' },
+      { from: '2026-11-19', to: '2026-11-22', name: '上海西岸大剧院', full: true }
+    ],
+    'w25|上海': [
+      { from: '2024-12-24', to: '2025-01-12', name: '上剧场' },
+      { from: '2025-05-01', to: '2025-05-17', name: '上剧场' },
+      { from: '2025-12-24', to: '2026-01-04', name: '上海西岸大剧院' },
+      { from: '2026-06-12', to: '2026-06-21', name: '上海文化广场' },
+      { from: '2026-12-17', to: '2026-12-27', name: '上海西岸大剧院', full: true }
+    ],
+    'w26|上海': [
+      { from: '2026-05-21', to: '2026-05-22', name: '上海文化广场' },
+      { from: '2027-01-22', to: '2027-01-24', name: '上海西岸大剧院', full: true }
     ]
   };
-  function applyRoundFix(workId, city, groups) {
+  function applyRoundFix(workId, city, groups, allShows) {
     var fix = ROUND_FIX[workId + '|' + city];
     if (!fix) return groups;
-    var out = [];
-    groups.forEach(function (g) {
-      var pool = g.list.slice();
+    /* 如果 ROUND_FIX 定义了完整规则，直接用规则匹配所有场次（含 rest） */
+    if (allShows) {
+      var out = [];
+      var pool = allShows.slice();
       fix.forEach(function (f) {
         var hit = pool.filter(function (s) {
           return s.date >= f.from && (!f.to || s.date <= f.to);
@@ -166,9 +234,24 @@
         pool = pool.filter(function (s) { return hit.indexOf(s) < 0; });
         out.push({ name: f.name, list: hit });
       });
-      if (pool.length) out.push({ name: g.name, list: pool });
+      if (pool.length) out.push({ name: '其他', list: pool });
+      return out;
+    }
+    /* 否则从已有 groups 里拆分 */
+    var out2 = [];
+    groups.forEach(function (g) {
+      var pool = g.list.slice();
+      fix.forEach(function (f) {
+        var hit = pool.filter(function (s) {
+          return s.date >= f.from && (!f.to || s.date <= f.to);
+        });
+        if (!hit.length) return;
+        pool = pool.filter(function (s) { return hit.indexOf(s) < 0; });
+        out2.push({ name: f.name, list: hit });
+      });
+      if (pool.length) out2.push({ name: g.name, list: pool });
     });
-    return out;
+    return out2;
   }
   /* 城市与剧场表：日期区间两端各占一行，保证每行都是一个完整日期 */
   function rangeLinesHTML(list) {
@@ -295,7 +378,13 @@
       year: '2026',
       cover: 'annual/cover.webp',
       thumb: 'annual/cover-thumb.webp',
-      pages: ['annual/p1.webp', 'annual/p2.webp', 'annual/p3.webp']
+      pages: ['annual/p1.webp', 'annual/p2.webp', 'annual/p3.webp', 'annual/p4.webp', 'annual/p5.webp', 'annual/p6.webp']
+    },
+    {
+      year: '2025',
+      cover: 'annual/2025-cover.webp',
+      thumb: 'annual/2025-thumb.webp',
+      pages: ['annual/2025-p1.webp', 'annual/2025-p2.webp', 'annual/2025-p3.webp', 'annual/2025-p4.webp', 'annual/2025-p5.webp', 'annual/2025-p6.webp']
     }
   ];
   function annualEdition(year) {
@@ -699,7 +788,10 @@
     if (s.role) desc.push('饰 ' + roleDisplay(s));
     if (s.special) desc.push(s.special);
     if (s.status && STATUS_LABEL[s.status]) desc.push(STATUS_LABEL[s.status]);
-    if (s.cast && s.cast.length) desc.push('同场：' + s.cast.join('、'));
+    if (s.cast && s.cast.length) {
+      var others = s.cast.filter(function(n){ return n !== '叶麒圣'; });
+      if (others.length) desc.push('同场：' + others.join('、'));
+    }
     if (s.change_note) desc.push('备注：' + s.change_note);
     desc.push('数据来源：叶麒圣演出档案');
     function ics(s2) {
@@ -893,9 +985,9 @@
           socialHTML() +
           nextShowHTML() +
           '<div class="stat-strip">' +
-            (annualEdition('') ? '<a class="kpi is-link stat-annual" href="#/annual" title="年终总结"><img src="' + esc(imgUrl(annualEdition('').thumb)) + '" alt="年终总结"></a>' : '') +
+            (annualEdition('') ? '<a class="kpi is-link stat-annual" href="#/annual" title="2026年终总结"><img src="' + esc(imgUrl(annualEdition('').thumb)) + '" alt="2026年终总结"></a>' : '') +
+            (annualEdition('2025') ? '<a class="kpi is-link stat-annual" href="#/annual/2025" title="2025年终总结"><img src="' + esc(imgUrl(annualEdition('2025').thumb)) + '" alt="2025年终总结"></a>' : '') +
             kpiLinkHTML(worksByType('音乐剧'), '部音乐剧', '#/works?wf=musical') +
-            kpiLinkHTML(worksByType('话剧'), '部话剧', '#/works?wf=play') +
             kpiLinkHTML(cities, '个城市', '#/cities') +
             '<a class="kpi is-link kpi-year" href="#/report?tab=total"><b>' + esc(startYear) + '</b><span>年至今</span></a>' +
           '</div>';
@@ -2262,7 +2354,9 @@
       return ka < kb ? -1 : ka > kb ? 1 : 0;
     })
       .forEach(function (s) {
+        /* 序号只给「舞台演艺」场次：音乐现场（concert）等非正剧不标序号 */
         if (!isStageCountable(s)) return;
+        if (s.category !== '舞台演艺') return;
         seqIdx++;
         workSeq[s.id] = seqIdx;
       });
@@ -2285,7 +2379,7 @@
             /* 与「总览」一致的行结构：日期 / 标题+角色 / 城市·剧场 / 右侧标签，最左侧加序号 */
             byYear[y].map(function (s) {
               var n = workSeq[s.id] || 0;
-              var noSeq = !isStageCountable(s);
+              var noSeq = !n || !isStageCountable(s);
               return '<div class="rec-line"><span class="rec-no' + (!noSeq && isKeyShow(n) ? ' is-key' : '') + '">' + (noSeq ? '' : n) + '</span>' +
                 ovRowHTML(s) + '</div>';
             }).join('') + '</details>';
@@ -2323,7 +2417,12 @@
       });
       var tableRows = '';
       var workRounds = (ROUNDS[w.id] || {}).tours || [];
-      Object.keys(byCity).sort(function (a, b) { return byCity[b].length - byCity[a].length; })
+      Object.keys(byCity).sort(function (a, b) {
+        /* 按该城市首演时间正序排（早的在前）；byCity 是倒序，[length-1] 即首场 */
+        var da = byCity[a][byCity[a].length - 1].date;
+        var db = byCity[b][byCity[b].length - 1].date;
+        return da < db ? -1 : da > db ? 1 : 0;
+      })
         .forEach(function (city) {
           var arr = byCity[city].slice().sort(function (a, b) { return timeCmp(a, b, true); });
           /* 优先用 saoju 的真实轮次名；该城市没有任何匹配时回退到按日期划分 */
@@ -2333,7 +2432,10 @@
             : splitRounds(res.rest.length ? res.rest : arr).map(function (r, i) {
                 return { name: '第 ' + (i + 1) + ' 轮', list: r };
               });
-          parts = applyRoundFix(w.id, city, parts).sort(function (a, b) {
+          /* full=true 的规则直接匹配所有场次；否则从已有 groups 里拆分 */
+          var fixRule = ROUND_FIX[w.id + '|' + city];
+          var isFull = fixRule && fixRule.some(function (f) { return f.full; });
+          parts = applyRoundFix(w.id, city, parts, isFull ? arr : null).sort(function (a, b) {
             return a.list[0].date < b.list[0].date ? -1 : 1;
           });
           if (parts.length <= 1) {
@@ -2670,8 +2772,11 @@
       '<div class="dc-tags">' + typeTag(s) +
         specialTags(s).map(function (t) { return tagHTML(t, specialClass(t)); }).join('') +
         statusTag(s) + '</div>' +
-      (s.cast && s.cast.length ? '<div class="dc-cast"><span>同场</span>' +
-        esc(s.cast.slice(0, 12).join('、')) + (s.cast.length > 12 ? ' 等' : '') + '</div>' : '') +
+      (s.cast && s.cast.length ? (function(){
+        var others = s.cast.filter(function(n){ return n !== '叶麒圣'; });
+        return others.length ? '<div class="dc-cast"><span>同场</span>' +
+          esc(others.slice(0, 12).join('、')) + (others.length > 12 ? ' 等' : '') + '</div>' : '';
+      })() : '') +
       (s.change_note ? '<div class="dc-note">变更说明：' + esc(s.change_note) + '</div>' : '') +
       '<div class="dc-actions">' +
         (!isActualShow(s) ? '<span class="ticket">' + esc(STATUS_LABEL[s.status] || '已取消') + '</span>' : '') +
@@ -3254,7 +3359,11 @@
   function tallyCast(list) {
     var map = {};
     list.forEach(function (s) {
-      (s.cast || []).forEach(function (n) { map[n] = (map[n] || 0) + 1; });
+      if (s.status === 'cancel' || s.status === 'postpone') return;  /* 取消/延期不计入计数 */
+      (s.cast || []).forEach(function (n) {
+        if (n === '叶麒圣') return;  /* 排除自己 */
+        map[n] = (map[n] || 0) + 1;
+      });
     });
     return Object.keys(map).map(function (k) { return { k: k, v: map[k] }; })
       .sort(function (a, b) { return b.v - a.v; });
@@ -3713,7 +3822,6 @@
 
     var notes = (SITE.notes || []).map(function (n) { return '<p>' + esc(n) + '</p>'; }).join('');
     document.getElementById('site-foot-text').innerHTML = notes || (site.footer || '');
-    document.getElementById('foot-meta').textContent = '最后更新 ' + (META.updated_at || '—');
     if (site.accent) document.documentElement.style.setProperty('--accent', site.accent);
   }
 

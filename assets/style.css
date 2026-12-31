@@ -446,7 +446,7 @@ main{
 }
 .stat-strip .kpi b{font-size:23px;line-height:1.1;font-weight:700}
 .stat-strip .kpi span{font-size:9px;line-height:1.2;color:var(--ink-2)}
-.stat-strip a.kpi.kpi-year b{font-size:19px}
+.stat-strip a.kpi.kpi-year b{font-size:23px}
 .stat-strip a.kpi{text-decoration:none;color:inherit;transition:border-color .15s,background .15s}
 .stat-strip a.kpi:hover{border-color:var(--accent);background:#fdfefc}
 .stat-strip a.kpi:active{transform:translateY(1px)}
@@ -2098,13 +2098,17 @@ main{
 .place-table .vh{white-space:nowrap}
 /* 分轮行的轮次名与单轮城市下的 .rn 保持一致 */
 .place-table tr.city-round td:first-child{font-size:10px;color:var(--ink-3);line-height:1.35;letter-spacing:0}
+/* 单轮城市行：城市间加粗分隔（浅灰） */
+.place-table tbody tr:not(.city-sum):not(.city-round) td{border-top:2px solid var(--line)}
+.place-table tbody tr:first-child:not(.city-sum):not(.city-round) td{border-top:0}
 .place-table tbody tr:last-child td{border-bottom:0}
 /* 城市汇总行：浅色底 + 强调字，只留城市与总场次 */
 .place-table tr.city-sum td{
   background:var(--accent-soft);
   color:var(--accent);
   font-weight:600;
-  border-bottom:1px solid var(--line);
+  border-top:0;
+  border-bottom:0;
   padding-top:7px;
   padding-bottom:7px;
 }
