@@ -76,6 +76,14 @@
     };
   }
   function toDate(dstr) { return new Date(String(dstr) + 'T00:00:00'); }
+  /* 统一排序键：日期+时间（同一天多场按时间先后）；asc=true 正序，false 倒序 */
+  function timeCmp(a, b, asc) {
+    var ka = a.date + 'T' + (a.time || '00:00');
+    var kb = b.date + 'T' + (b.time || '00:00');
+    if (ka < kb) return asc ? -1 : 1;
+    if (ka > kb) return asc ? 1 : -1;
+    return 0;
+  }
   var WEEK = '日一二三四五六';
   function weekdayOf(dstr) {
     var d = toDate(dstr);
@@ -264,6 +272,13 @@
     return /未参演|未演|缺席|未出席|未登台/.test(s.change_note || '');
   }
   function isStage(s) { return s.stage !== false; }
+  /* 计入场次统计的舞台演出：舞台演艺+音乐现场，排除彩蛋返场、展演、声音出演 */
+  function isStageCountable(s) {
+    if (!isStage(s)) return false;
+    if (s.type_raw === '彩蛋' || s.type_raw === '展演' || s.type_raw === '声音出演') return false;
+    if (noShow(s)) return false;
+    return true;
+  }
 
   var TODAY = todayStr();
 
@@ -322,12 +337,12 @@
   var MUSICAL = REPORT_STAGE.filter(function (s) { return s.type === 'musical'; });
   /* 话剧：总报告的「演出剧目」含话剧 */
   var PLAYS = REPORT_STAGE.filter(function (s) { return s.type === 'play'; });
-  var REPORT = MUSICAL.concat(PLAYS).sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  var REPORT = MUSICAL.concat(PLAYS).sort(function (a, b) { return timeCmp(a, b, true); });
 
   /* 媒体 / 活动：专访、采访、综艺、刊物、宣发、商务等，只做展示，不进演出统计 */
   var MEDIA_CATS = { '媒体宣传': 1, '线下宣发': 1, '文娱盛典': 1, '图文刊物': 1, '品牌商务': 1 };
   var MEDIA = ACTUAL.filter(function (s) { return MEDIA_CATS[s.category] === 1; })
-    .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    .sort(function (a, b) { return timeCmp(a, b, false); });
   /* 全部工作口径：演出 + 媒体 + 活动 + 发行 …，只去掉取消 / 延期 */
   var ALL_WORK = ACTUAL;
 
@@ -346,6 +361,8 @@
     if (s.venue) p.venues[s.venue] = 1;
     p.years[s.date.slice(0, 4)] = 1;
     if (s.date >= TODAY) { p.future++; return; }
+    /* 只计本人实际舞台演出（排除彩蛋/展演/声音出演/因伤未参演） */
+    if (!isStageCountable(s)) return;
     p.count++;
   });
 
@@ -461,12 +478,13 @@
   var SCOPE_LABEL = { stage: '舞台演艺 + 音乐现场', theatre: '舞台演艺', live: '音乐现场' };
   function scopeMatch(s, scope) {
     if (s.status === 'cancel' || s.status === 'postpone') return false;
+    if (noShow(s)) return false;
     var cat = s.category;
     if (scope === 'stage') {
-      return (cat === '舞台演艺' || cat === '音乐现场') && s.type_raw !== '彩蛋' && s.type_raw !== '声音出演';
+      return (cat === '舞台演艺' || cat === '音乐现场') && s.type_raw !== '彩蛋' && s.type_raw !== '声音出演' && s.type_raw !== '展演';
     }
-    if (scope === 'theatre') return cat === '舞台演艺';
-    if (scope === 'live') return cat === '音乐现场' && s.type_raw !== '彩蛋' && s.type_raw !== '声音出演';
+    if (scope === 'theatre') return cat === '舞台演艺' && s.type_raw !== '彩蛋' && s.type_raw !== '展演';
+    if (scope === 'live') return cat === '音乐现场' && s.type_raw !== '彩蛋' && s.type_raw !== '声音出演' && s.type_raw !== '展演';
     return true;
   }
 
@@ -722,7 +740,7 @@
   }
   function nextShowHTML() {
     var up = ACTUAL.filter(function (s) { return s.date >= TODAY; })
-      .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+      .sort(function (a, b) { return timeCmp(a, b, true); });
     if (!up.length) {
       return '<div class="next-show is-empty"><p class="eyebrow">下一场</p>' +
         '<h2>暂未公布新的排期</h2>' +
@@ -873,17 +891,19 @@
             '</div>' +
           '</section>' +
           socialHTML() +
+          nextShowHTML() +
           '<div class="stat-strip">' +
             (annualEdition('') ? '<a class="kpi is-link stat-annual" href="#/annual" title="年终总结"><img src="' + esc(imgUrl(annualEdition('').thumb)) + '" alt="年终总结"></a>' : '') +
             kpiLinkHTML(worksByType('音乐剧'), '部音乐剧', '#/works?wf=musical') +
             kpiLinkHTML(worksByType('话剧'), '部话剧', '#/works?wf=play') +
             kpiLinkHTML(cities, '个城市', '#/cities') +
-            kpiLinkHTML(startYear, '年至今', '#/report?tab=total') +
+            '<a class="kpi is-link kpi-year" href="#/report?tab=total"><b>' + esc(startYear) + '</b><span>年至今</span></a>' +
           '</div>';
       },
       bind: function (root) {
         initPortraitRotation();
         initLightbox(root);
+        bindNextShow(root);
         var btn = root.querySelector('[data-award-open]');
         if (!btn) return;
         btn.addEventListener('click', function () {
@@ -1519,7 +1539,7 @@
         var shown = list.slice(0, state.limit);
         return '' +
           '<div class="ov-head">' +
-            '<div><b>' + list.length + '</b> 条记录<span>演出记录收录，早年可能不全</span></div>' +
+            '<div><b>' + list.length + '</b> 条记录<span>演出记录收录，早期可能不全</span></div>' +
           '</div>' +
           (shown.length ? '<div class="ov-list">' + shown.map(ovRowHTML).join('') + '</div>' :
             '<div class="empty">没有符合条件的记录</div>') +
@@ -1605,9 +1625,7 @@
       render: function (st) {
         var desc = (st.order || 'desc') === 'desc';
         var list = filtered().slice().sort(function (a, b) {
-          if (a.date !== b.date) return a.date < b.date ? (desc ? 1 : -1) : (desc ? -1 : 1);
-          var ta = a.time || '', tb = b.time || '';
-          return ta < tb ? -1 : ta > tb ? 1 : 0;
+          return timeCmp(a, b, !desc);
         });
         if (!list.length) return '<div class="empty">没有符合条件的记录</div>';
         var counts = {};
@@ -1773,14 +1791,14 @@
         var body = cities.map(function (city) {
           var cl = byCity[city], vmap = {};
           cl.forEach(function (s) { (vmap[s.venue] || (vmap[s.venue] = [])).push(s); });
-          /* 剧场按该剧场最近演出时间排，受排序按钮控制 */
+          /* 剧场按场次多寡排 */
           var venues = Object.keys(vmap).sort(function (a, b) {
-            var la = latestDate(vmap[a]), lb = latestDate(vmap[b]);
-            return asc ? (la < lb ? -1 : 1) : (lb < la ? -1 : 1);
+            return vmap[b].length - vmap[a].length || (a < b ? -1 : 1);
           });
           return '<div class="panel dir-panel"><div class="panel-head"><h2>' + esc(city) +
             '<span class="count">' + cl.length + ' 场</span></h2>' +
-            '<em class="panel-sub">' + venues.length + ' 座剧场</em></div>' +
+            '<em class="panel-sub">' + venues.length + ' 座剧场</em>' +
+            '<button type="button" class="dir-collapse" data-collapse aria-label="收起/展开"></button></div>' +
             '<div class="dir-list">' + venues.map(function (v) {
               return dirRowHTML(v, vmap[v].length, byDate(vmap[v]).map(ovRowHTML).join(''));
             }).join('') + '</div></div>';
@@ -1790,6 +1808,16 @@
       },
       bind: function (root) {
         dirBindFilters(root); sizeDirShows(root);
+        /* 城市卡片：+/- 按钮整体收起/展开该城市剧场列表 */
+        root.querySelectorAll('[data-collapse]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var panel = btn.closest('.dir-panel');
+            var list = panel && panel.querySelector('.dir-list');
+            if (!list) return;
+            var collapsed = list.classList.toggle('collapsed');
+            btn.classList.toggle('collapsed', collapsed);
+          });
+        });
       }
     },
 
@@ -1969,10 +1997,11 @@
         '</div></div>' +
         '<div class="rb-acts">' +
           (showSort ? '<button type="button" class="dir-sortbtn" data-dir-sort title="按时间排序">' +
-            '<span class="ds-arrow">' + (state.dirSort === 'asc' ? '↑' : '↓') + '</span>' +
-            '<span class="ds-label">' + (state.dirSort === 'asc' ? '时间正序' : '时间倒序') + '</span></button>' : '') +
-          '<button type="button" class="ghost sm' + (from === '2020-07' && !to ? ' is-on' : '') + '" data-flt-range="2020-07">2020-07 起</button>' +
-          '<button type="button" class="ghost sm" id="flt-range-all" data-flt-range=""' + (from || to ? '' : ' style="display:none"') + '>全部</button>' +
+            '<span class="ds-arrow">' + (state.dirSort === 'asc' ? '↑' : '↓') + '</span></button>' : '') +
+          /* 【2020-07 起】与【全部】互斥：同一时刻只展示一个，均为浅色未选中态 */
+          ((from || to)
+            ? '<button type="button" class="ghost sm" data-flt-range="">全部</button>'
+            : '<button type="button" class="ghost sm" data-flt-range="2020-07">2020-07 起</button>') +
         '</div></div>' +
       pop('flt-range-pop', 'fltFromPop', '开始年月：先选年份，再选月份') +
       pop('flt-range2-pop', 'fltToPop', '结束年月：先选年份，再选月份');
@@ -1995,13 +2024,8 @@
       });
     }
     function updateQuick() {
-      var from = state.fromY ? state.fromY + '-' + (state.fromM || '01') : '';
-      var to = state.toY ? state.toY + '-' + (state.toM || '12') : '';
-      root.querySelectorAll('[data-flt-range]').forEach(function (b) {
-        var v = b.getAttribute('data-flt-range');
-        if (v) b.classList.toggle('is-on', v === '2020-07' && from === v && !to);
-        else b.style.display = (from || to) ? '' : 'none';
-      });
+      /* 【2020-07 起】↔【全部】互斥切换由 render 时根据 state 生成 HTML，
+         state 变化后模块自动重绘，这里无需手动操作 DOM */
     }
     var fromPicker = mountTwoLevel(root, {
       btnSel: '#flt-from', popId: 'flt-range-pop', flag: 'fltFromPop',
@@ -2205,7 +2229,11 @@
     var cityN = Object.keys(st.cities).length;
     var venueN = Object.keys(st.venues).length;
     var shows = ACTUAL_STAGE.filter(function (s) { return s.production === w.id; })
-      .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+      .sort(function (a, b) {
+        var ka = a.date + 'T' + (a.time || '00:00');
+        var kb = b.date + 'T' + (b.time || '00:00');
+        return ka < kb ? 1 : ka > kb ? -1 : 0;
+      });
     var performedShows = shows.filter(function (s) { return s.date < TODAY; });
     var futureN = shows.length - performedShows.length;
     var firstAll = shows.length ? shows[shows.length - 1].date : '';
@@ -2215,7 +2243,7 @@
     var workMediaAll = MEDIA.filter(function (s) { return s.production === w.id; });
     /* 电影路演从「相关媒体 / 活动」拆出，单独成模块（表格格式同城市与剧场） */
     var roadshows = workMediaAll.filter(function (s) { return s.type_raw === '电影路演'; })
-      .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+      .sort(function (a, b) { return timeCmp(a, b, true); });
     var workMedia = workMediaAll.filter(function (s) { return s.type_raw !== '电影路演'; });
     var intro = w.intro || '剧情简介、主创信息与剧照整理中。当前页面先按演出记录汇总，作品元数据以百科 / 官方信息为准，后续补充。';
     var isScreen = w.kind === 'screen';
@@ -2224,10 +2252,20 @@
     var recordHTML = '';
     var seqN = 0;
     /* 序号 = 该作品的第 N 场（按时间正序编号，列表仍新的在上）；
-       首演（第 1 场）、50/100/150/200 等整数场、以及 174 场（叶麒圣谐音）高亮 */
+       首演（第 1 场）、50/100/150/200 等整数场、以及 174 场（叶麒圣谐音）高亮
+       因伤未参演、彩蛋返场不标序号（不计入场数） */
     var workSeq = {};
-    shows.slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; })
-      .forEach(function (s, i) { workSeq[s.id] = i + 1; });
+    var seqIdx = 0;
+    shows.slice().sort(function (a, b) {
+      var ka = a.date + 'T' + (a.time || '00:00');
+      var kb = b.date + 'T' + (b.time || '00:00');
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    })
+      .forEach(function (s) {
+        if (!isStageCountable(s)) return;
+        seqIdx++;
+        workSeq[s.id] = seqIdx;
+      });
     function isKeyShow(n) { return n === 1 || n === 174 || n % 50 === 0; }
     /* 影视/线上综艺（screen 类）不显示演出记录卡片 */
     if (!isScreen && shows.length) {
@@ -2235,15 +2273,20 @@
       if (cityN) recSub.push('共 ' + cityN + ' 个城市');
       if (venueN) recSub.push(venueN + ' 个场馆');
       if (futureN) recSub.push('其中 ' + futureN + ' 场待演');
-      recordHTML = '<div class="panel"><div class="panel-head"><h2>演出记录<span class="count">' + shows.length + '</span></h2>' +
+      /* 面板计数 = 本人实际演出场次（排除因伤未参演、彩蛋） */
+      var actualCount = Object.keys(workSeq).length;
+      recordHTML = '<div class="panel"><div class="panel-head"><h2>演出记录<span class="count">' + actualCount + '</span></h2>' +
         (recSub.length ? '<em class="panel-sub">' + recSub.join(' · ') + '</em>' : '') + '</div>' +
         '<div class="year-details">' + years.map(function (y, i) {
+          var yrShows = byYear[y];
+          var yrActual = yrShows.filter(function (s) { return isStageCountable(s); }).length;
           return '<details class="year-det"' + (i === 0 ? ' open' : '') + '>' +
-            '<summary><b>' + y + '</b><span>' + byYear[y].length + ' 场</span></summary>' +
+            '<summary><b>' + y + '</b><span>' + yrActual + ' 场</span></summary>' +
             /* 与「总览」一致的行结构：日期 / 标题+角色 / 城市·剧场 / 右侧标签，最左侧加序号 */
             byYear[y].map(function (s) {
               var n = workSeq[s.id] || 0;
-              return '<div class="rec-line"><span class="rec-no' + (isKeyShow(n) ? ' is-key' : '') + '">' + n + '</span>' +
+              var noSeq = !isStageCountable(s);
+              return '<div class="rec-line"><span class="rec-no' + (!noSeq && isKeyShow(n) ? ' is-key' : '') + '">' + (noSeq ? '' : n) + '</span>' +
                 ovRowHTML(s) + '</div>';
             }).join('') + '</details>';
         }).join('') + '</div></div>';
@@ -2282,7 +2325,7 @@
       var workRounds = (ROUNDS[w.id] || {}).tours || [];
       Object.keys(byCity).sort(function (a, b) { return byCity[b].length - byCity[a].length; })
         .forEach(function (city) {
-          var arr = byCity[city].slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+          var arr = byCity[city].slice().sort(function (a, b) { return timeCmp(a, b, true); });
           /* 优先用 saoju 的真实轮次名；该城市没有任何匹配时回退到按日期划分 */
           var res = workRounds.length ? assignRounds(arr, workRounds) : { groups: [], rest: arr };
           var parts = res.groups.length
@@ -2446,7 +2489,7 @@
     var cities = Object.keys(byCity).sort(function (a, b) { return byCity[b].length - byCity[a].length; });
     var venueN = Object.keys(distinct(list.map(function (s) { return s.venue; }))).length;
     var rows = cities.map(function (city) {
-      var arr = byCity[city].slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+      var arr = byCity[city].slice().sort(function (a, b) { return timeCmp(a, b, true); });
       return '<tr><td><b>' + esc(city) + '</b></td>' +
         '<td>' + rangeLinesHTML(arr) + '</td>' +
         '<td>' + venueLinesHTML(arr) + '</td><td>' + arr.length + ' 场</td></tr>';
@@ -2506,9 +2549,7 @@
     return SHOWS.filter(function (s) {
       return String(s.date || '').slice(0, 7) === key;
     }).sort(function (a, b) {
-      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-      var ta = a.time || '', tb = b.time || '';
-      return ta < tb ? -1 : ta > tb ? 1 : 0;
+      return timeCmp(a, b, true);
     });
   }
   function typeDot(s) {
@@ -2649,11 +2690,11 @@
     for (var m = 1; m <= 12; m++) months.push({ k: m + ' 月', v: list.filter(function (s) { return +s.date.slice(5, 7) === m; }).length });
     var others = ACTUAL_STAGE.filter(function (s) {
       return s.date.slice(0, 4) === y && s.type !== 'musical';
-    }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    }).sort(function (a, b) { return timeCmp(a, b, false); });
     var online = SHOWS.filter(function (s) {
       return isActualShow(s) && !isStage(s) && s.category === '音乐发行' &&
         s.date.slice(0, 4) === y && s.date < TODAY;
-    }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    }).sort(function (a, b) { return timeCmp(a, b, false); });
     /* 顶部卡片：统一口径——舞台演艺 + 音乐现场（音乐现场不含彩蛋、声音出演） */
     var base = ACTUAL.filter(function (s) {
       return String(s.date || '').slice(0, 4) === y && scopeMatch(s, 'stage');
@@ -2792,7 +2833,7 @@
         (state[flag] ? ' is-active' : '') + '" type="button">' +
         '<span>' + esc(text) + '</span>' + POP_CARET + '</button>';
     }
-    return '<div class="range-bar">' +
+    return '<div class="range-bar' + (from && to ? ' has-dates' : '') + '">' +
         '<div class="rb-grp"><span class="rb-label">开始</span><div class="rb-ctl">' +
           btn('rep-from', 'rangePop', ymText(state.rangeY, state.rangeM, '01', '全部'), !!state.rangeY) +
         '</div></div>' +
@@ -2800,9 +2841,11 @@
         '<div class="rb-grp"><span class="rb-label">结束</span><div class="rb-ctl">' +
           btn('rep-to', 'range2Pop', ymText(state.rangeY2, state.rangeM2, '12', '全部'), !!state.rangeY2) +
         '</div></div>' +
+        /* 【2020-07 起】与【全部】互斥：同一时刻只展示一个，均为浅色未选中态 */
         '<div class="rb-acts">' +
-          '<button type="button" class="ghost sm' + (from === '2020-07' && !to ? ' is-on' : '') + '" data-range="2020-07">2020-07 起</button>' +
-          (from || to ? '<button type="button" class="ghost sm" data-range="">全部</button>' : '') +
+          ((from || to)
+            ? '<button type="button" class="ghost sm" data-range="">全部</button>'
+            : '<button type="button" class="ghost sm" data-range="2020-07">2020-07 起</button>') +
         '</div>' +
       '</div>';
   }
@@ -2911,41 +2954,112 @@
       bars + labels + '</svg></div>';
   }
 
-  /* 矩形数图（treemap）：面积 = 场次 */
+  /* 矩形数图（treemap）：面积 = 场次，方案B 浅色底深字 */
   function treemapHTML(rows, limit) {
     var top = rows.slice(0, limit || 8);
     if (!top.length) return '<div class="empty">暂无城市数据</div>';
+    var W = 640, H = 300;
+
+    /* squarified 算法（Bruls et al. 2000） */
+    function worstRatio(row, w) {
+      var s = row.reduce(function (a, r) { return a + r.area; }, 0);
+      var mx = Math.max.apply(null, row.map(function (r) { return r.area; }));
+      var mn = Math.min.apply(null, row.map(function (r) { return r.area; }));
+      return Math.max(w * w * mn / (s * s), s * s / (w * w * mn));
+    }
+    function squarifyArea(items, x, y, w, h, total) {
+      var rects = [];
+      items = items.slice().sort(function (a, b) { return b.v - a.v; });
+      items.forEach(function (r) { r.area = r.v / total * w * h; });
+      var idx = 0, curX = x, curY = y, curW = w, curH = h;
+      while (idx < items.length) {
+        var row = [], rowArea = 0, shorter = Math.min(curW, curH);
+        while (idx < items.length) {
+          var r = items[idx];
+          if (row.length) {
+            var curWorst = worstRatio(row, shorter);
+            var newWorst = worstRatio(row.concat([r]), shorter);
+            if (newWorst > curWorst) break;
+          }
+          row.push(r); rowArea += r.area; idx++;
+        }
+        if (curW >= curH) {
+          var rh = rowArea / curW, rx = curX;
+          row.forEach(function (r) { rects.push({ x: rx, y: curY, w: r.area / rh, h: rh, k: r.k, v: r.v }); rx += r.area / rh; });
+          curH -= rh; curY += rh;
+        } else {
+          var rw = rowArea / curH, ry = curY;
+          row.forEach(function (r) { rects.push({ x: curX, y: ry, w: rw, h: r.area / rw, k: r.k, v: r.v }); ry += r.area / rw; });
+          curW -= rw; curX += rw;
+        }
+      }
+      return rects;
+    }
+
+    /* 布局：最大块占比 >35% 时独占左列，其余城市在右列 2 列等高分格
+       —— 彻底避免 squarify 把小块压成扁平横条 */
     var total = top.reduce(function (a, r) { return a + r.v; }, 0) || 1;
-    var W = 640, H = 300, target = total / 3, cur = [], acc = 0, strips = [];
-    top.forEach(function (r) {
-      cur.push(r); acc += r.v;
-      if (acc >= target && strips.length < 2) { strips.push({ items: cur, area: acc }); cur = []; acc = 0; }
-    });
-    if (cur.length) strips.push({ items: cur, area: acc });
-    var COLORS = ['#8a9a86', '#a8988a', '#9aa5ac', '#b0a3a8', '#a3ac9b', '#b3a897'];
-    var yPos = 0, ci = 0, cells = '';
-    strips.forEach(function (st) {
-      var h = H * st.area / total, xPos = 0;
-      st.items.forEach(function (r) {
-        var w = W * r.v / st.area;
-        var fill = COLORS[ci % COLORS.length]; ci++;
-        var label = r.k, len = Math.max(1, label.length);
-        var cw = Math.max(1, w - 8), ch = Math.max(1, h - 8);
-        var fsName = Math.max(9, Math.min(34, cw / (len * 1.04), ch * 0.5));
-        var fsVal = Math.max(8, Math.min(14, fsName * 0.5));
-        var cx = xPos + w / 2, cy = yPos + h / 2;
-        var nameY = cy - (fsVal + 2) / 2;
-        var valY = cy + (fsName + 2) / 2;
-        cells += '<g><rect x="' + xPos.toFixed(1) + '" y="' + yPos.toFixed(1) + '" width="' + (w - 2).toFixed(1) +
-          '" height="' + (h - 2).toFixed(1) + '" rx="6" fill="' + fill + '"><title>' +
-          esc(r.k + ' · ' + r.v + ' 场') + '</title></rect>' +
-          '<text x="' + cx.toFixed(1) + '" y="' + nameY.toFixed(1) + '" text-anchor="middle" dominant-baseline="middle" fill="#fff" style="font-size:' +
-          fsName.toFixed(1) + 'px;font-weight:600">' + esc(label) + '</text>' +
-          '<text x="' + cx.toFixed(1) + '" y="' + valY.toFixed(1) + '" text-anchor="middle" dominant-baseline="middle" fill="#fff" opacity=".9" style="font-size:' +
-          fsVal.toFixed(1) + 'px">' + r.v + ' 场</text></g>';
-        xPos += w;
+    var sorted = top.slice().sort(function (a, b) { return b.v - a.v; });
+    var rects = [];
+    var maxRatio = sorted[0].v / total;
+    if (maxRatio > 0.35 && sorted.length >= 2) {
+      /* 左列：最大块，宽度按面积占比精确分配 w = v/total * W */
+      var leftW = sorted[0].v / total * W;
+      rects.push({ x: 0, y: 0, w: leftW, h: H, k: sorted[0].k, v: sorted[0].v });
+      /* 右列：拆 2 小列，交替分配城市平衡面积，每列内等高分格 */
+      var rightX = leftW + 4, rightW = W - rightX;
+      var colW = rightW / 2;
+      var rest = sorted.slice(1);
+      var col1 = [], col2 = [], sum1 = 0, sum2 = 0;
+      rest.forEach(function (r) {
+        if (sum1 <= sum2) { col1.push(r); sum1 += r.v; }
+        else { col2.push(r); sum2 += r.v; }
       });
-      yPos += h;
+      function layoutCol(items, x, w, y, h) {
+        var cellH = h / items.length;
+        items.forEach(function (r, i) {
+          rects.push({ x: x, y: y + i * cellH, w: w, h: cellH - 3, k: r.k, v: r.v });
+        });
+      }
+      layoutCol(col1, rightX, colW - 2, 0, H);
+      layoutCol(col2, rightX + colW + 2, colW - 2, 0, H);
+    } else {
+      rects = squarifyArea(sorted, 0, 0, W, H, total);
+    }
+
+    /* 渲染：最大块浅底深字，其余城市按莫兰迪低饱和色系循环上色 */
+    /* 莫兰迪 palette：灰调蓝/砖红/绿/金/灰蓝/紫/青/褐（低饱和、明度高） */
+    var PALETTE = ['#a8b8c8', '#d4b5a5', '#b5c4a8', '#d4c8a8', '#a8bcc8', '#c4b5c0', '#a5c4be', '#c8b0a8'];
+    var maxK = sorted[0].k;
+    var LIGHT_FILL = '#f0ece0', LIGHT_TXT = '#3a3a3a';
+    var cells = '';
+    rects.forEach(function (r) {
+      var pad = 3;
+      var x = r.x + pad / 2, y = r.y + pad / 2, w = r.w - pad, h = r.h - pad;
+      if (w < 6 || h < 6) return;
+      /* 最大块：浅底深字；其余城市按名次循环莫兰迪色，深灰字 */
+      var fill, txt;
+      if (r.k === maxK) {
+        fill = LIGHT_FILL; txt = LIGHT_TXT;
+      } else {
+        var rank = sorted.findIndex(function (s) { return s.k === r.k; });
+        fill = PALETTE[(rank < 0 ? 0 : rank - 1) % PALETTE.length];
+        txt = '#f5f0e6';
+      }
+      /* 文字撑满方块 */
+      var cw = w - 10, ch = h - 10;
+      var nameLen = r.k.length;
+      var fsName = Math.max(10, Math.min(60, cw / (nameLen * 0.95), ch * 0.42));
+      var fsVal = fsName * 0.55;
+      cells += '<g><rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + w.toFixed(1) +
+        '" height="' + h.toFixed(1) + '" rx="8" fill="' + fill + '"><title>' +
+        esc(r.k + ' · ' + r.v + ' 场') + '</title></rect>' +
+        '<text x="' + (x + w / 2).toFixed(1) + '" y="' + (y + h / 2 - fsVal / 2 - 1).toFixed(1) +
+        '" text-anchor="middle" dominant-baseline="middle" fill="' + txt + '" style="font-size:' +
+        fsName.toFixed(1) + 'px;font-weight:700">' + esc(r.k) + '</text>' +
+        '<text x="' + (x + w / 2).toFixed(1) + '" y="' + (y + h / 2 + fsName / 2 + 1).toFixed(1) +
+        '" text-anchor="middle" dominant-baseline="middle" fill="' + txt + '" opacity=".85" style="font-size:' +
+        fsVal.toFixed(1) + 'px;font-weight:500">' + r.v + ' 场</text></g>';
     });
     return '<div class="chart-wrap"><svg class="treemap" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="城市场次矩形数图">' +
       cells + '</svg></div>';

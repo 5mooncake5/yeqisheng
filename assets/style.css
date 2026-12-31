@@ -218,9 +218,9 @@ main{
 .hero{
   display:grid;
   grid-template-columns:120px minmax(0,1fr);
-  gap:16px;
+  gap:20px;
   align-items:stretch;
-  padding:12px 0 4px;
+  padding:6px 0 4px;
 }
 .hero-name{
   font-family:var(--serif);
@@ -231,7 +231,7 @@ main{
   margin-top:6px;
 }
 .hero-bio{
-  margin-top:0;
+  margin-top:-6px;
   font-size:13px;
   line-height:1.9;
   color:var(--ink-2);
@@ -433,16 +433,23 @@ main{
   border:1px solid var(--line);
   border-radius:var(--radius);
   background:var(--card);
-  padding:10px 8px;
+  padding:6px 4px;
+  aspect-ratio:1/1;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:2px;
   min-height:0;
-  height:100%;
+  height:auto;
+  text-align:center;
 }
-.stat-strip .kpi b{font-size:26px;line-height:1.05}
-.stat-strip .kpi span{font-size:11px;line-height:1.25}
+.stat-strip .kpi b{font-size:23px;line-height:1.1;font-weight:700}
+.stat-strip .kpi span{font-size:9px;line-height:1.2;color:var(--ink-2)}
+.stat-strip a.kpi.kpi-year b{font-size:19px}
 .stat-strip a.kpi{text-decoration:none;color:inherit;transition:border-color .15s,background .15s}
 .stat-strip a.kpi:hover{border-color:var(--accent);background:#fdfefc}
 .stat-strip a.kpi:active{transform:translateY(1px)}
-.stat-strip .kpi b{font-weight:700}
 .stat-strip a.kpi.stat-annual{padding:2px;overflow:hidden}
 .stat-strip a.kpi.stat-annual img{display:block;width:100%;height:100%;object-fit:cover;border-radius:calc(var(--radius) - 1px)}
 
@@ -507,18 +514,37 @@ main{
 .dir-sub{margin:0;display:flex;align-items:baseline;gap:6px;font-size:12px;color:var(--ink-3);flex-wrap:wrap}
 .dir-sub b{font-size:15px;color:var(--ink);font-variant-numeric:tabular-nums}
 .dir-filters{margin-top:10px}
-.dir-panel{margin-top:12px;padding-top:0}
+.dir-panel{margin-top:12px;padding:0 10px}
 .dir-panel>.panel-head{
   position:sticky;
   top:var(--head-h,67px);
   z-index:16;
-  margin:0 -15px 10px;
-  padding:14px 15px 11px;
+  margin:0 -10px 0;
+  padding:4px 10px 4px;
   background:var(--card);
   border-bottom:1px solid var(--line);
   border-radius:16px 16px 0 0;
 }
 .dir-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.dir-list.collapsed{display:none}
+/* N 座剧场 右对齐 */
+.dir-panel>.panel-head{margin-bottom:0}
+.dir-panel>.panel-head h2{line-height:1}
+.dir-panel>.panel-head .panel-sub{margin-left:auto}
+/* +/- 按钮：无边框纯线条，与剧场卡片 dir-plus 风格一致 */
+.dir-collapse{
+  flex:0 0 auto;width:12px;height:12px;border:0;background:none;
+  padding:0;margin-left:8px;cursor:pointer;position:relative;
+}
+.dir-collapse::before{
+  content:"";position:absolute;left:0;top:5px;width:12px;height:1.5px;
+  background:var(--ink-3);border-radius:1px;
+}
+.dir-collapse::after{
+  content:"";position:absolute;left:5px;top:0;width:1.5px;height:12px;
+  background:var(--ink-3);border-radius:1px;transition:transform .15s;
+}
+.dir-collapse.collapsed::after{transform:scaleY(0)}
 .dir-row{border:1px solid var(--line);border-radius:10px;background:var(--card);overflow:hidden}
 .dir-row>summary{
   display:flex;align-items:center;gap:8px;padding:9px 11px;
@@ -541,7 +567,7 @@ main{
 }
 
 .next-show{
-  margin-top:18px;
+  margin-top:11px;
   padding:15px 16px;
   border:1px solid var(--line);
   border-radius:16px;
@@ -580,8 +606,8 @@ main{
 .ns-sub{margin-top:3px;font-size:11.5px;color:var(--ink-3)}
 .ns-tag{
   display:inline-block;
-  margin-left:6px;
-  padding:1px 7px;
+  margin-left:5px;
+  padding:1px 6px;
   border-radius:999px;
   background:var(--accent-soft);
   color:var(--accent);
@@ -733,7 +759,7 @@ main{
 .media-row .mr-main b{color:var(--ink)}
 /* 媒体与活动：日期格式与「线上作品」一致（同字号、同色、年后小字） */
 /* 社交媒体：首页照片下一行，头像圆圈 + @ID + 平台名 */
-.soc-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:14px}
+.soc-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:9px}
 .soc{
   display:flex;
   flex-direction:column;
@@ -1480,8 +1506,6 @@ main{
   font-size:11px;color:var(--ink-2);line-height:1}
 .dir-sortbtn:hover{border-color:var(--accent);color:var(--accent)}
 .dir-sortbtn .ds-arrow{font-size:12px;font-weight:700}
-.dir-sortbtn .ds-label{white-space:nowrap}
-@media (max-width:420px){.dir-sortbtn .ds-label{display:none}}
 .range-bar .f-citybtn{flex:0 0 auto;min-width:0;font-size:11px;padding:5px 8px}
 .ghost.sm.is-on{background:var(--accent);border-color:var(--accent);color:#fff}
 .report-head{
@@ -1532,8 +1556,12 @@ main{
 .report-head .range-bar .f-citybtn{padding:6px 9px;font-size:11px}
 .report-head .range-bar .rb-acts{margin-left:0;padding-bottom:0;gap:3px}
 .report-head .range-bar .ghost.sm{padding:5px 8px;font-size:10.5px}
-@media (max-width:430px){
-  .report-head .range-bar .rb-acts{display:none}
+/* 默认：筛选按钮与【年度报告/总报告】同行右对齐；
+   两个日期都选了时（.has-dates）：整体挪到第二行 */
+@media (max-width:480px){
+  .report-head{flex-wrap:wrap}
+  .report-head .range-bar{flex-wrap:nowrap;justify-content:flex-end}
+  .report-head .range-bar.has-dates{flex-basis:100%;flex-wrap:wrap}
 }
 .chart-wrap{width:100%;margin-top:4px}
 .treemap{width:100%;height:auto;display:block}

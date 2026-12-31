@@ -17,7 +17,6 @@ window.PAGE_CONFIG = {
       label: "首页",
       modules: [
         { type: "hero", settings: {} },
-        { type: "nextshow", settings: {} },
         { type: "entries", settings: {} },
         { type: "recent", settings: {} },
         { type: "featured", settings: {} },
