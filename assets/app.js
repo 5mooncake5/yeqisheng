@@ -2713,12 +2713,16 @@
   /* 双休 / 法定节假日 / 调休补班 */
   function dayFlag(key) {
     var h = (SITE.holidays || {})[key.slice(0, 4)];
+    var wd = new Date(key + 'T00:00:00').getDay();
+    var isWeekend = (wd === 0 || wd === 6);
     if (h) {
       if ((h.work || []).indexOf(key) >= 0) return 'workday';
-      if ((h.off || []).indexOf(key) >= 0) return 'holiday';
+      if ((h.off || []).indexOf(key) >= 0) {
+        /* 周末本来就休息，不用再标"休" */
+        return isWeekend ? 'weekend' : 'holiday';
+      }
     }
-    var wd = new Date(key + 'T00:00:00').getDay();
-    return (wd === 0 || wd === 6) ? 'weekend' : '';
+    return isWeekend ? 'weekend' : '';
   }
 
   function calDayListHTML(monthList) {

@@ -444,9 +444,9 @@ main{
   height:auto;
   text-align:center;
 }
-.stat-strip .kpi b{font-size:23px;line-height:1.1;font-weight:700}
-.stat-strip .kpi span{font-size:9px;line-height:1.2;color:var(--ink-2)}
-.stat-strip a.kpi.kpi-year b{font-size:23px}
+.stat-strip .kpi b{font-size:23px;line-height:1.1;font-weight:700;white-space:nowrap}
+.stat-strip .kpi span{font-size:9px;line-height:1.2;color:var(--ink-2);white-space:nowrap}
+.stat-strip a.kpi.kpi-year b{font-size:23px;white-space:nowrap}
 .stat-strip a.kpi{text-decoration:none;color:inherit;transition:border-color .15s,background .15s}
 .stat-strip a.kpi:hover{border-color:var(--accent);background:#fdfefc}
 .stat-strip a.kpi:active{transform:translateY(1px)}
@@ -2180,6 +2180,9 @@ main{
   .hero-name{font-size:52px}
   .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
   .stat-strip{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .stat-strip .kpi b{font-size:18px}
+  .stat-strip .kpi span{font-size:8px}
+  .stat-strip a.kpi.kpi-year b{font-size:18px}
   .entry-card{padding:10px 9px;gap:9px}
   .entry-text b{font-size:14px}
   .entry-desc{display:block}
