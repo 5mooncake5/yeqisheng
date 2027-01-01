@@ -1448,10 +1448,10 @@ main{
   position:relative;
 }
 .day-card.is-off{opacity:.62}
-.dc-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-right:76px}
-.dc-time{font-size:12.5px;color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
-.dc-title{font-size:13.5px;font-weight:600;text-decoration:none;color:inherit}
-.cd{font-size:9.5px;padding:1px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent)}
+.dc-head{display:flex;align-items:center;gap:8px}
+.dc-time{font-size:12.5px;color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}
+.dc-title{font-size:13.5px;font-weight:600;text-decoration:none;color:inherit;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cd{font-size:9.5px;padding:1px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);white-space:nowrap;flex-shrink:0}
 .dc-meta{font-size:11px;color:var(--ink-2);margin-top:4px}
 .dc-tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
 .dc-cast{font-size:10.5px;color:var(--ink-2);margin-top:7px;line-height:1.7}
@@ -1938,6 +1938,8 @@ main{
 .foot-meta{margin-top:4px}
 .foot-actions{margin-top:12px;display:flex;align-items:center;gap:10px}
 .foot-tip{font-size:10px;color:#b0ada4}
+.busuanzi{margin-top:8px;font-size:10px;color:#b0ada4}
+.busuanzi .bs-sep{margin:0 6px;color:#d5d2c9}
 
 /* ============ 版式编辑器 ============ */
 .builder{

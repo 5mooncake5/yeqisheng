@@ -831,7 +831,8 @@
     }).join('') + '</div>';
   }
   function nextShowHTML() {
-    var up = ACTUAL.filter(function (s) { return s.date >= TODAY; })
+    /* "下一场"算舞台演艺 + 音乐现场（排除彩蛋/声音出演/展演），不含采访等 */
+    var up = ACTUAL.filter(function (s) { return s.date >= TODAY && isStageCountable(s); })
       .sort(function (a, b) { return timeCmp(a, b, true); });
     if (!up.length) {
       return '<div class="next-show is-empty"><p class="eyebrow">下一场</p>' +
@@ -1336,8 +1337,8 @@
         var years = tally(MUSICAL, function (s) { return s.date.slice(0, 4); })
           .map(function (r) { return r.k; }).sort().reverse();
         if (!state.reportYear || years.indexOf(state.reportYear) === -1) {
-          var cur = String(new Date().getFullYear());
-          state.reportYear = years.indexOf(cur) >= 0 ? cur : (years[0] || cur);
+          /* 默认显示 2026 年 */
+          state.reportYear = years.indexOf('2026') >= 0 ? '2026' : (years[0] || String(new Date().getFullYear()));
         }
         var annual = MUSICAL.filter(function (s) { return s.date.slice(0, 4) === state.reportYear; });
         var head = '<div class="report-head">' +
@@ -2663,7 +2664,8 @@
   function calChip(s) {
     var work = s.production && WORK_BY_ID[s.production];
     var label = shortTitle(recTitle(s));
-    var poster = s.photo || (s.category === '舞台演艺' ? (work && work.poster) : '');
+    /* 优先 s.photo，其次 s.photos[0]，舞台演艺再退到 work.poster */
+    var poster = s.photo || (s.photos && s.photos[0]) || (s.category === '舞台演艺' ? (work && work.poster) : '');
     return '<span class="ev-poster ' + typeDot(s) + (poster ? ' has-img' : '') + '"' +
       (poster ? ' style="background-image:url(' + esc(imgUrl(poster, { small: true })) + ')"' : '') + '>' +
       '<em>' + esc(label.slice(0, 6)) + '</em>' +
